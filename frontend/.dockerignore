@@ -1,0 +1,6 @@
+node_modules/
+dist/
+Dockerfile
+.dockerignore
+# .env.local is deliberately NOT ignored: the build stage needs its public
+# VITE_* values. It never reaches the final image, only the compiled JS does.
