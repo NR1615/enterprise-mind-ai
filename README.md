@@ -60,6 +60,7 @@ flowchart LR
 
 1. The browser sends the question with a Cognito **access token**. The API verifies its
    RS256 signature against Cognito's JWKS, plus issuer, expiry, `token_use` and `client_id`.
+   The user's tenant comes from a `tenant_id` claim in that signed token, never from the request.
 2. The question is embedded with Titan Text Embeddings V2 (512 dimensions, normalized).
 3. OpenSearch Serverless returns the top-k nearest chunks for the tenant.
 4. The chunks are numbered `[1]`, `[2]`… and sent to Bedrock with a system prompt that
@@ -87,6 +88,7 @@ flowchart LR
 | Presigned POST instead of uploading through the API | The API never holds file bytes: no memory spikes, no request timeouts, and S3 enforces type and size. |
 | Server-generated S3 keys | A filename like `../../company/x.pdf` can't choose where a file lands. Covered by a test. |
 | Queue between upload and indexing | Uploads stay fast, a slow or failed ingestion retries on its own, and the worker can scale separately from the API. |
+| Tenant as a signed token claim | A Pre Token Generation Lambda copies `custom:tenant_id` into the access token, so the API trusts it with no lookup. Users can't write that attribute (app client `WriteAttributes`), and a token without a tenant gets 403: fail closed, never a default. |
 | Access tokens only, `client_id` checked | ID tokens are for the client, not for API authorization. Checking `client_id` rejects tokens from other apps in the same user pool. |
 | Layered backend (`api` → `services` → `core`) | HTTP concerns, business logic and AWS wiring change independently. Swapping the vector store touches one file. |
 | One typed `Settings` object (pydantic-settings) | One place for every config value; a missing value fails at startup, not in the middle of a request. |
@@ -177,8 +179,9 @@ image builds, on every pull request.
 These are deliberate next steps, not hidden problems. Each is marked `TODO(phase-1)`
 in the code.
 
-- **Tenancy is single-tenant.** Queries and ingestion use a fixed `demo` tenant; the tenant
-  should come from the user's token.
+- **Ingestion doesn't record the uploader's tenant yet.** Questions are already scoped to
+  the signed `tenant_id` claim in the user's access token, but the worker still writes
+  every document under the `demo` tenant.
 - **Private uploads aren't indexed yet.** They're stored in S3 under the user's prefix, but
   the worker only ingests `company/` documents.
 - **The tenant filter runs after the kNN search**, so it can return fewer than k results.

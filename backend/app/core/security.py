@@ -1,6 +1,7 @@
 """Cognito JWT validation as FastAPI dependencies."""
 
 import logging
+import re
 import ssl
 from functools import lru_cache
 
@@ -15,6 +16,11 @@ from app.core.config import get_settings
 logger = logging.getLogger(__name__)
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+TENANT_CLAIM = "tenant_id"
+# Lowercase slug. The tenant ends up in OpenSearch filters and S3 keys, so its
+# format is strict even though it comes from a signed token.
+TENANT_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 
 
 @lru_cache(maxsize=1)
@@ -80,14 +86,34 @@ def get_current_user(
         "user_id": payload["sub"],
         "username": payload.get("username"),
         "groups": groups,
+        # Added by the Pre Token Generation Lambda (infrastructure/cognito) and
+        # signed by Cognito, so the user can't change it. None if unassigned.
+        "tenant_id": payload.get(TENANT_CLAIM),
     }
+
+
+def get_tenant_user(user: dict = Depends(get_current_user)) -> dict:
+    """Like get_current_user, but the user must belong to a tenant.
+
+    Fails closed: a valid token without a usable tenant gets 403, never a default.
+    """
+    tenant_id = user.get("tenant_id")
+
+    if not isinstance(tenant_id, str) or not TENANT_ID_PATTERN.fullmatch(tenant_id):
+        logger.warning("User %s has no valid tenant claim", user["user_id"])
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account is not assigned to a company yet. Contact your administrator.",
+        )
+
+    return user
 
 
 def is_admin(user: dict) -> bool:
     return "admins" in {str(group).lower() for group in user.get("groups", [])}
 
 
-def require_admin(user: dict = Depends(get_current_user)) -> dict:
+def require_admin(user: dict = Depends(get_tenant_user)) -> dict:
     if not is_admin(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

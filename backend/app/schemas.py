@@ -28,6 +28,7 @@ class Profile(BaseModel):
     user_id: str
     username: str | None
     groups: list[str]
+    tenant_id: str | None
 
 
 class UploadRequest(BaseModel):
