@@ -11,7 +11,7 @@ Without --apply it prints the plan and changes nothing.
 Steps:
 1. Add the custom:tenant_id attribute to the user pool. Irreversible:
    Cognito can't delete a custom attribute.
-2. Remove custom:tenant_id (and the *_verified flags) from the app client's
+2. Remove custom:tenant_id, the *_verified flags and identities from the app client's
    WriteAttributes, so users can't change their own tenant.
 3. Create the Lambda's IAM role and the Pre Token Generation Lambda.
 4. Allow Cognito, and only this user pool, to invoke the Lambda.
@@ -44,7 +44,14 @@ LAMBDA_NAME = "enterprise-mind-pre-token-generation-dev"
 ROLE_NAME = f"{LAMBDA_NAME}-role"
 PERMISSION_SID = "cognito-pre-token-generation"
 HANDLER_FILE = Path(__file__).with_name("pre_token_generation.py")
-NEVER_USER_WRITABLE = {TENANT_ATTRIBUTE_FULL, "email_verified", "phone_number_verified"}
+# Users must never edit these themselves: their tenant, verification flags, and
+# links to external identity providers.
+NEVER_USER_WRITABLE = {
+    TENANT_ATTRIBUTE_FULL,
+    "email_verified",
+    "phone_number_verified",
+    "identities",
+}
 
 
 class Setup:
