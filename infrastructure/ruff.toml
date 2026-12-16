@@ -1,0 +1,2 @@
+# Same lint and format rules as the backend.
+extend = "../backend/pyproject.toml"
