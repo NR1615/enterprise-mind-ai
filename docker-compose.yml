@@ -1,0 +1,42 @@
+# Local development stack. Uses your real AWS resources through your local AWS
+# profile, so it needs backend/.env and frontend/.env.local (see the .env.example files).
+#
+#   docker compose up --build                     # API + web
+#   docker compose --profile worker up --build    # ...plus the ingestion worker
+
+x-backend: &backend
+  build: ./backend
+  env_file: ./backend/.env
+  environment:
+    # boto3 inside the container reads your profile from the mounted ~/.aws.
+    AWS_CONFIG_FILE: /home/appuser/.aws/config
+    AWS_SHARED_CREDENTIALS_FILE: /home/appuser/.aws/credentials
+  volumes:
+    # Read-only: the container can use your AWS config but never change it...
+    - ~/.aws:/home/appuser/.aws:ro
+    # ...except the SSO token cache, which boto3 must write to refresh tokens.
+    - ~/.aws/sso/cache:/home/appuser/.aws/sso/cache
+
+services:
+  api:
+    <<: *backend
+    ports:
+      - "8000:8000"
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.workers.ingestion_worker"]
+    # The image's health check probes the API port, which the worker doesn't open.
+    healthcheck:
+      disable: true
+    # Opt-in: it consumes the real SQS queue, so only run one worker at a time.
+    profiles: ["worker"]
+
+  web:
+    build: ./frontend
+    ports:
+      # Port 5173 because Cognito only redirects back to http://localhost:5173.
+      - "5173:80"
+    depends_on:
+      api:
+        condition: service_healthy
