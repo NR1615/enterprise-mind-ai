@@ -1,6 +1,5 @@
-
 import { useState } from "react";
-import { fetchAuthSession } from "aws-amplify/auth";
+import { API_URL, getAccessToken } from "./api";
 
 type UploadScope = "private" | "company";
 
@@ -14,9 +13,6 @@ type UploadResponse = {
 type Props = {
   isAdmin: boolean;
 };
-
-const API_URL =
-  import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8000";
 
 export default function DocumentUpload({ isAdmin }: Props) {
   const [file, setFile] = useState<File | null>(null);
@@ -52,12 +48,7 @@ export default function DocumentUpload({ isAdmin }: Props) {
     setMessage("");
 
     try {
-      const session = await fetchAuthSession();
-      const token = session.tokens?.accessToken?.toString();
-
-      if (!token) {
-        throw new Error("Please sign in again.");
-      }
+      const token = await getAccessToken();
 
       // Ask FastAPI for a short-lived S3 upload authorization
       const response = await fetch(

@@ -11,16 +11,10 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
 
 
-class ChatResponse(BaseModel):
-    answer: str
-    status: Literal["success"] = "success"
-
-
 class Source(BaseModel):
     citation: str
     document_id: str
     source: str
-    document: str
     page: int
     score: float
 

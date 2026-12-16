@@ -1,13 +1,6 @@
 
 import { useState, type FormEvent } from "react";
-import { fetchAuthSession } from "aws-amplify/auth";
-
-const API_URL =
-  (
-    import.meta as ImportMeta & {
-      env?: { VITE_API_URL?: string };
-    }
-  ).env?.VITE_API_URL ?? "http://127.0.0.1:8000";
+import { API_URL, getAccessToken } from "./api";
 
 type Source = {
   source: string;
@@ -20,62 +13,34 @@ type Message = {
   sources?: Source[];
 };
 
+// Validate the /rag/chat response (RagResponse in backend/app/schemas.py)
+// instead of trusting its shape blindly.
 function parseAnswer(data: unknown): {
   answer: string;
   sources: Source[];
 } {
-  if (typeof data === "string") {
-    return { answer: data, sources: [] };
-  }
+  const result = (data ?? {}) as Record<string, unknown>;
 
-  if (!data || typeof data !== "object") {
-    throw new Error("Unexpected chatbot response.");
-  }
-
-  const result = data as Record<string, unknown>;
-
-  const answer =
-    typeof result.answer === "string"
-      ? result.answer
-      : typeof result.response === "string"
-        ? result.response
-        : null;
-
-  if (!answer) {
-    throw new Error(
-      "Backend did not return an answer. Check rag_service.py."
-    );
+  if (typeof result.answer !== "string") {
+    throw new Error("Unexpected response from the server.");
   }
 
   const sources: Source[] = [];
 
   if (Array.isArray(result.sources)) {
     for (const item of result.sources) {
-      if (!item || typeof item !== "object") continue;
+      const source = (item ?? {}) as Record<string, unknown>;
 
-      const source = item as Record<string, unknown>;
-      const sourceName =
-        typeof source.source === "string"
-          ? source.source
-          : typeof source.document === "string"
-            ? source.document
-            : typeof source.path === "string"
-              ? source.path
-              : null;
-
-      if (sourceName) {
+      if (typeof source.source === "string") {
         sources.push({
-          source: sourceName,
-          page:
-            typeof source.page === "number"
-              ? source.page
-              : undefined,
+          source: source.source,
+          page: typeof source.page === "number" ? source.page : undefined,
         });
       }
     }
   }
 
-  return { answer, sources };
+  return { answer: result.answer, sources };
 }
 
 export default function Chatbot() {
@@ -100,13 +65,7 @@ export default function Chatbot() {
     setLoading(true);
 
     try {
-      const session = await fetchAuthSession();
-      const accessToken =
-        session.tokens?.accessToken?.toString();
-
-      if (!accessToken) {
-        throw new Error("Session expired. Please sign in again.");
-      }
+      const accessToken = await getAccessToken();
 
       const response = await fetch(`${API_URL}/rag/chat`, {
         method: "POST",

@@ -47,7 +47,6 @@ def build_prompt(question: str, chunks: list[RetrievedChunk]) -> tuple[str, list
                 "citation": citation,
                 "document_id": chunk.document_id,
                 "source": chunk.source,
-                "document": chunk.source,
                 "page": chunk.page,
                 "score": chunk.score,
             }

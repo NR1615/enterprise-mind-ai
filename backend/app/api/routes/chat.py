@@ -1,33 +1,14 @@
 import logging
 
-from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.core.security import get_current_user
-from app.schemas import ChatRequest, ChatResponse, RagResponse
-from app.services import llm, rag
+from app.schemas import ChatRequest, RagResponse
+from app.services import rag
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Chat"])
-
-
-# TODO(phase-1): this endpoint has no authentication, so anyone can spend
-# Bedrock credits through it. Protect it or remove it.
-@router.post("/chat", response_model=ChatResponse)
-def chat(request: ChatRequest) -> ChatResponse:
-    try:
-        return ChatResponse(answer=llm.generate(request.message))
-    except ClientError as exc:
-        logger.exception("Bedrock request failed")
-        raise HTTPException(
-            status_code=500, detail="An error occurred while processing your request."
-        ) from exc
-    except Exception as exc:
-        logger.exception("Unexpected chat error")
-        raise HTTPException(
-            status_code=502, detail="An unexpected error occurred while processing your request."
-        ) from exc
 
 
 @router.post("/rag/chat", response_model=RagResponse)

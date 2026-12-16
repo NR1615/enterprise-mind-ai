@@ -18,7 +18,6 @@ def test_build_prompt_numbers_each_chunk_as_a_citation():
         "citation": "[1]",
         "document_id": "doc-1",
         "source": "policy.pdf",
-        "document": "policy.pdf",
         "page": 2,
         "score": 0.91,
     }

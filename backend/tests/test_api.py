@@ -29,7 +29,6 @@ def test_rag_chat_returns_answer_and_sources(client, as_user, monkeypatch):
                     "citation": "[1]",
                     "document_id": "doc-1",
                     "source": "policy.pdf",
-                    "document": "policy.pdf",
                     "page": 1,
                     "score": 0.9,
                 }
@@ -112,3 +111,8 @@ def test_admin_can_upload_company_documents(client, as_user, monkeypatch):
 
     assert response.status_code == 200
     assert response.json()["object_key"].startswith("company/")
+
+
+def test_unauthenticated_chat_endpoint_is_gone(client):
+    # /chat used to call Bedrock with no authentication. It must not come back.
+    assert client.post("/chat", json={"message": "hi"}).status_code == 404

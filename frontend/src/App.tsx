@@ -3,8 +3,8 @@ import { useEffect, useState } from "react";
 import "./App.css";
 import Chatbot from "./Chatbot";
 import DocumentUpload from "./DocumentUpload";
+import { API_URL, getAccessToken } from "./api";
 import {
-  fetchAuthSession,
   getCurrentUser,
   signInWithRedirect,
   signOut,
@@ -17,8 +17,6 @@ type Profile = {
   groups: string[];
 };
 
-const API_URL = import.meta.env.VITE_API_URL;
-
 export default function App() {
   const [profile, setProfile] =
     useState<Profile | null>(null);
@@ -27,6 +25,8 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [uploadOpen, setUploadOpen] = useState(false);
+  // Changing the key makes React mount a fresh Chatbot, which clears the conversation.
+  const [chatKey, setChatKey] = useState(0);
 
   async function loadProfile() {
     try {
@@ -36,13 +36,7 @@ export default function App() {
       await getCurrentUser();
       setAuthenticated(true);
 
-      const session = await fetchAuthSession();
-      const token =
-        session.tokens?.accessToken?.toString();
-
-      if (!token) {
-        throw new Error("No access token available");
-      }
+      const token = await getAccessToken();
 
       const response = await fetch(
         `${API_URL}/auth/me`,
@@ -148,7 +142,6 @@ export default function App() {
         <section className="chat-panel">
           <header className="topbar">
             <div className="topbar-left">
-              <span className="eyebrow">Enterprise knowledge</span>
               <h1>Chat</h1>
             </div>
 
@@ -163,7 +156,11 @@ export default function App() {
                     Upload
                   </button>
                 )}
-                <button className="secondary" type="button">
+                <button
+                  className="secondary"
+                  type="button"
+                  onClick={() => setChatKey((key) => key + 1)}
+                >
                   New chat
                 </button>
                 <button className="logout-button" onClick={handleLogout}>
@@ -202,7 +199,7 @@ export default function App() {
               <p>Checking your login session...</p>
             </div>
           ) : profile ? (
-            <Chatbot />
+            <Chatbot key={chatKey} />
           ) : authenticated ? (
             <div className="state-card">
               <p>Signed in, but unable to load your profile.</p>

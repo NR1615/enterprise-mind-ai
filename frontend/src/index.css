@@ -44,13 +44,6 @@ button {
   margin-top: 20px;
 }
 
-.dashboard {
-  margin-top: 24px;
-  padding: 18px;
-  border-radius: 12px;
-  background: #1e293b;
-}
-
 .error {
   color: #fca5a5;
 }

@@ -49,14 +49,6 @@
   font-size: 0.8rem;
 }
 
-.brand-name,
-.brand-subtitle,
-.sidebar-nav,
-.nav-entry,
-.eyebrow {
-  display: none;
-}
-
 .chat-panel {
   display: flex;
   flex-direction: column;
