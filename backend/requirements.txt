@@ -1,9 +1,10 @@
-fastapi
-uvicorn
-pydantic
-boto3
-pypdf
-opensearch-py
-PyJWT[crypto]
-certifi
-python-dotenv
+# Runtime dependencies, pinned so every install is identical.
+fastapi==0.162.2
+uvicorn==0.54.0
+pydantic==2.14.3
+pydantic-settings==2.16.4
+boto3==1.43.127
+pypdf==7.0.1
+opensearch-py==3.2.0
+PyJWT[crypto]==2.15.1
+certifi==2026.10.23

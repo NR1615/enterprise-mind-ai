@@ -1,0 +1,53 @@
+"""Request and response models for the HTTP API."""
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+MAX_UPLOAD_BYTES = 9 * 1024 * 1024
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+
+
+class ChatResponse(BaseModel):
+    answer: str
+    status: Literal["success"] = "success"
+
+
+class Source(BaseModel):
+    citation: str
+    document_id: str
+    source: str
+    document: str
+    page: int
+    score: float
+
+
+class RagResponse(BaseModel):
+    answer: str
+    sources: list[Source]
+
+
+class Profile(BaseModel):
+    user_id: str
+    username: str | None
+    groups: list[str]
+
+
+class UploadRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    content_type: str
+    size_bytes: int = Field(gt=0, le=MAX_UPLOAD_BYTES)
+    scope: Literal["private", "company"] = "private"
+
+
+class UploadResponse(BaseModel):
+    document_id: str
+    original_filename: str
+    scope: Literal["private", "company"]
+    object_key: str
+    upload_url: str
+    fields: dict[str, str]
+    expires_in: int

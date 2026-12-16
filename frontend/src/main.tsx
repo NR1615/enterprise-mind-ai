@@ -1,4 +1,4 @@
-import './amplifty-config'
+import "./amplify-config";
 
 import React from "react";
 import ReactDOM from "react-dom/client";
