@@ -1,0 +1,32 @@
+# --- Secrets: never commit real credentials or resource IDs ---
+.env
+.env.*
+!.env.example
+*.local
+
+# --- Python ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# --- Node / frontend build output ---
+node_modules/
+dist/
+dist-ssr/
+
+# --- Local data: downloaded PDFs and generated embeddings ---
+backend/data/
+backend/documents/
+
+# --- Editor / OS ---
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.log

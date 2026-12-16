@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+pydantic
+boto3
+pypdf
+opensearch-py
+PyJWT[crypto]
+certifi
+python-dotenv
