@@ -185,3 +185,10 @@ def test_locks_every_app_client_and_leaves_locked_ones_alone():
         setup.client_write_attributes()
 
         stub.assert_no_pending_responses()
+
+
+def test_source_arn_reads_the_condition_lambda_writes():
+    scoped = {"Condition": {"ArnLike": {"AWS:SourceArn": "arn:aws:cognito-idp:x:1:userpool/p"}}}
+
+    assert script.source_arn(scoped) == "arn:aws:cognito-idp:x:1:userpool/p"
+    assert script.source_arn({"Principal": {"Service": "cognito-idp.amazonaws.com"}}) is None

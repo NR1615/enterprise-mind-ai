@@ -28,6 +28,7 @@ import copy
 import io
 import json
 import os
+import ssl
 import sys
 import time
 import urllib.request
@@ -35,6 +36,7 @@ import zipfile
 from pathlib import Path
 
 import boto3
+import certifi
 from botocore.exceptions import ClientError
 
 TENANT_ATTRIBUTE = "tenant_id"  # Cognito adds the "custom:" prefix
@@ -58,6 +60,16 @@ NEVER_USER_WRITABLE = {
     "phone_number_verified",
     "identities",
 }
+
+
+def source_arn(statement: dict) -> str | None:
+    """The SourceArn a Lambda policy statement is limited to, if any."""
+    condition = statement.get("Condition", {})
+    for operator in ("ArnLike", "ArnEquals", "StringEquals", "StringLike"):
+        arn = condition.get(operator, {}).get("AWS:SourceArn")
+        if arn:
+            return arn
+    return None
 
 
 class Setup:
@@ -218,7 +230,10 @@ class Setup:
     def deployed_code(self) -> bytes | None:
         """The handler file as deployed, however it was packaged (script or console)."""
         location = self.lambda_.get_function(FunctionName=LAMBDA_NAME)["Code"]["Location"]
-        with urllib.request.urlopen(location, timeout=10) as response:  # presigned S3 URL
+        # python.org builds of Python on macOS don't use the system certificate
+        # store; certifi's CA bundle (installed with boto3) works everywhere.
+        tls = ssl.create_default_context(cafile=certifi.where())
+        with urllib.request.urlopen(location, timeout=10, context=tls) as response:
             archive = zipfile.ZipFile(io.BytesIO(response.read()))
         try:
             return archive.read(HANDLER_FILE.name)
@@ -284,12 +299,29 @@ class Setup:
         return self.lambda_arn
 
     def invoke_permission(self) -> None:
+        """Cognito may invoke the Lambda, but only on behalf of this user pool.
+
+        A statement for the Cognito service without a SourceArn would let any
+        user pool, in any account, invoke the function (the confused deputy problem).
+        """
         try:
             policy = json.loads(self.lambda_.get_policy(FunctionName=LAMBDA_NAME)["Policy"])
-            sids = {s["Sid"] for s in policy["Statement"]}
+            statements = policy["Statement"]
         except self.lambda_.exceptions.ResourceNotFoundException:
-            sids = set()
-        if self.step("Cognito may invoke the Lambda (this pool only)", PERMISSION_SID not in sids):
+            statements = []
+
+        cognito = [
+            s
+            for s in statements
+            if s.get("Principal", {}).get("Service") == "cognito-idp.amazonaws.com"
+        ]
+        scoped = [s for s in cognito if source_arn(s) == self.pool_arn]
+        too_broad = [s["Sid"] for s in cognito if source_arn(s) is None]
+
+        if too_broad:
+            print(f"[    WARNING] statements let ANY user pool invoke the Lambda: {too_broad}")
+
+        if self.step("Cognito may invoke the Lambda (this pool only)", not scoped):
             self.lambda_.add_permission(
                 FunctionName=LAMBDA_NAME,
                 StatementId=PERMISSION_SID,
