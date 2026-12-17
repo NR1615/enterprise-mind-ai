@@ -120,3 +120,68 @@ def test_unexpected_drift_stops_the_script():
 
     with pytest.raises(SystemExit):
         script.Setup.assert_only_changed(before, after, allowed={"LambdaConfig"})
+
+
+SCHEMA = [
+    {"Name": "sub", "Mutable": False},
+    {"Name": "email", "Mutable": True},
+    {"Name": "email_verified", "Mutable": True},
+    {"Name": "custom:tenant_id", "Mutable": True},
+]
+LOCKED_CLIENT = {
+    "UserPoolId": POOL_ID,
+    "ClientId": "locked",
+    "ClientName": "web",
+    "WriteAttributes": ["email"],
+    "CallbackURLs": ["http://localhost:5173/auth/callback"],
+}
+OPEN_CLIENT = {
+    "UserPoolId": POOL_ID,
+    "ClientId": "open",
+    "ClientName": "leftover",
+    "CallbackURLs": ["http://localhost:3000/"],
+}
+
+
+def test_locks_every_app_client_and_leaves_locked_ones_alone():
+    setup = make_setup(apply=True)
+    pool = {**EXISTING_POOL, "SchemaAttributes": SCHEMA}
+    clients = [
+        {"ClientId": "locked", "UserPoolId": POOL_ID, "ClientName": "web"},
+        {"ClientId": "open", "UserPoolId": POOL_ID, "ClientName": "leftover"},
+    ]
+
+    with Stubber(setup.cognito) as stub:
+        stub.add_response("describe_user_pool", {"UserPool": pool}, {"UserPoolId": POOL_ID})
+        stub.add_response(
+            "list_user_pool_clients",
+            {"UserPoolClients": clients},
+            {"UserPoolId": POOL_ID, "MaxResults": 60},
+        )
+        locked_args = {"UserPoolId": POOL_ID, "ClientId": "locked"}
+        open_args = {"UserPoolId": POOL_ID, "ClientId": "open"}
+        stub.add_response(
+            "describe_user_pool_client", {"UserPoolClient": LOCKED_CLIENT}, locked_args
+        )
+        stub.add_response("describe_user_pool_client", {"UserPoolClient": OPEN_CLIENT}, open_args)
+        # Only the open client is updated: its settings kept, writes narrowed to email.
+        stub.add_response(
+            "update_user_pool_client",
+            {},
+            {
+                "UserPoolId": POOL_ID,
+                "ClientId": "open",
+                "ClientName": "leftover",
+                "CallbackURLs": ["http://localhost:3000/"],
+                "WriteAttributes": ["email"],
+            },
+        )
+        stub.add_response(
+            "describe_user_pool_client",
+            {"UserPoolClient": {**OPEN_CLIENT, "WriteAttributes": ["email"]}},
+            open_args,
+        )
+
+        setup.client_write_attributes()
+
+        stub.assert_no_pending_responses()

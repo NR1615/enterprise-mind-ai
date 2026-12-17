@@ -11,7 +11,7 @@ Without --apply it prints the plan and changes nothing.
 Steps:
 1. Add the custom:tenant_id attribute to the user pool. Irreversible:
    Cognito can't delete a custom attribute.
-2. Remove custom:tenant_id, the *_verified flags and identities from the app client's
+2. Remove custom:tenant_id, the *_verified flags and identities from every app client's
    WriteAttributes, so users can't change their own tenant.
 3. Create the Lambda's IAM role and the Pre Token Generation Lambda.
 4. Allow Cognito, and only this user pool, to invoke the Lambda.
@@ -55,10 +55,9 @@ NEVER_USER_WRITABLE = {
 
 
 class Setup:
-    def __init__(self, session: boto3.Session, pool_id: str, client_id: str, apply: bool):
+    def __init__(self, session: boto3.Session, pool_id: str, apply: bool):
         self.apply = apply
         self.pool_id = pool_id
-        self.client_id = client_id
         self.cognito = session.client("cognito-idp")
         self.iam = session.client("iam")
         self.lambda_ = session.client("lambda")
@@ -77,10 +76,18 @@ class Setup:
     def describe_pool(self) -> dict:
         return self.cognito.describe_user_pool(UserPoolId=self.pool_id)["UserPool"]
 
-    def describe_client(self) -> dict:
-        return self.cognito.describe_user_pool_client(
-            UserPoolId=self.pool_id, ClientId=self.client_id
-        )["UserPoolClient"]
+    def describe_client(self, client_id: str) -> dict:
+        return self.cognito.describe_user_pool_client(UserPoolId=self.pool_id, ClientId=client_id)[
+            "UserPoolClient"
+        ]
+
+    def client_ids(self) -> list[str]:
+        paginator = self.cognito.get_paginator("list_user_pool_clients")
+        return [
+            client["ClientId"]
+            for page in paginator.paginate(UserPoolId=self.pool_id, MaxResults=60)
+            for client in page["UserPoolClients"]
+        ]
 
     def full_update_params(self, operation: str, current: dict) -> dict:
         """Copy every field of `current` that `operation` accepts, so nothing resets."""
@@ -141,18 +148,24 @@ class Setup:
             )
 
     def client_write_attributes(self) -> None:
+        """Every app client, not just the app's: an attribute a user changes through
+        any client applies to that user everywhere."""
         pool = self.describe_pool()
-        current = self.describe_client()
         mutable = {a["Name"] for a in pool["SchemaAttributes"] if a.get("Mutable")}
         wanted = sorted(mutable - NEVER_USER_WRITABLE)
-        existing = current.get("WriteAttributes")
-        needed = existing is None or set(existing) & NEVER_USER_WRITABLE != set()
-        detail = "currently ALL attributes are user-writable" if existing is None else ""
-        if self.step("app client WriteAttributes excludes tenant", needed, detail):
-            params = self.full_update_params("UpdateUserPoolClient", current)
-            params["WriteAttributes"] = wanted
-            self.cognito.update_user_pool_client(**params)
-            self.assert_only_changed(current, self.describe_client(), {"WriteAttributes"})
+
+        for client_id in self.client_ids():
+            current = self.describe_client(client_id)
+            existing = current.get("WriteAttributes")
+            open_to_users = sorted(NEVER_USER_WRITABLE & set(existing or mutable))
+            name = f"app client {current['ClientName']!r} blocks user writes to tenant"
+            detail = f"users can write {open_to_users}" if open_to_users else ""
+            if self.step(name, bool(open_to_users), detail):
+                params = self.full_update_params("UpdateUserPoolClient", current)
+                params["WriteAttributes"] = wanted
+                self.cognito.update_user_pool_client(**params)
+                after = self.describe_client(client_id)
+                self.assert_only_changed(current, after, {"WriteAttributes"})
 
     def role(self) -> str:
         try:
@@ -301,16 +314,13 @@ def main() -> None:
     parser.add_argument("--profile", default=os.getenv("AWS_PROFILE") or None)
     parser.add_argument("--region", default=os.getenv("AWS_REGION"))
     parser.add_argument("--user-pool-id", default=os.getenv("COGNITO_USER_POOL_ID"))
-    parser.add_argument("--client-id", default=os.getenv("COGNITO_APP_CLIENT_ID"))
     args = parser.parse_args()
 
-    if not (args.region and args.user_pool_id and args.client_id):
-        sys.exit(
-            "Set AWS_REGION, COGNITO_USER_POOL_ID and COGNITO_APP_CLIENT_ID (source backend/.env)."
-        )
+    if not (args.region and args.user_pool_id):
+        sys.exit("Set AWS_REGION and COGNITO_USER_POOL_ID (source backend/.env).")
 
     session = boto3.Session(profile_name=args.profile, region_name=args.region)
-    setup = Setup(session, args.user_pool_id, args.client_id, args.apply)
+    setup = Setup(session, args.user_pool_id, args.apply)
 
     print(
         "APPLYING changes" if args.apply else "PLAN only (run with --apply to make these changes)"
