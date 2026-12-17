@@ -15,6 +15,7 @@ type Profile = {
   user_id: string;
   username: string | null;
   groups: string[];
+  tenant_id: string | null;
 };
 
 export default function App() {
@@ -197,6 +198,13 @@ export default function App() {
           {loading ? (
             <div className="state-card">
               <p>Checking your login session...</p>
+            </div>
+          ) : profile && !profile.tenant_id ? (
+            <div className="state-card">
+              <p>
+                Your account isn't assigned to a company yet, so there are no
+                documents to search. Ask your administrator to add you.
+              </p>
             </div>
           ) : profile ? (
             <Chatbot key={chatKey} />

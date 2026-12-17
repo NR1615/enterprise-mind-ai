@@ -116,3 +116,18 @@ def test_admin_can_upload_company_documents(client, as_user, monkeypatch):
 def test_unauthenticated_chat_endpoint_is_gone(client):
     # /chat used to call Bedrock with no authentication. It must not come back.
     assert client.post("/chat", json={"message": "hi"}).status_code == 404
+
+
+def test_rag_chat_uses_the_token_tenant_and_ignores_one_in_the_body(client, as_user, monkeypatch):
+    seen = {}
+
+    def fake_answer(question, tenant_id):
+        seen["tenant_id"] = tenant_id
+        return {"answer": "ok", "sources": []}
+
+    monkeypatch.setattr(rag, "answer_question", fake_answer)
+
+    # The attack from the design discussion: ask for another company's data.
+    client.post("/rag/chat", json={"message": "hi", "tenant_id": "globex"})
+
+    assert seen["tenant_id"] == "acme"

@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from app.core.security import get_current_user, is_admin
+from app.core.security import get_tenant_user, is_admin
 from app.schemas import UploadRequest, UploadResponse
 from app.services.storage import PDF_CONTENT_TYPE, UPLOAD_URL_TTL_SECONDS, create_presigned_upload
 
@@ -21,7 +21,7 @@ def build_object_key(scope: str, user_id: str, document_id: str) -> str:
 
 
 @router.post("/upload-url", response_model=UploadResponse)
-def generate_upload_url(request: UploadRequest, user: dict = Depends(get_current_user)) -> dict:
+def generate_upload_url(request: UploadRequest, user: dict = Depends(get_tenant_user)) -> dict:
     if request.content_type != PDF_CONTENT_TYPE or not request.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF uploads are currently supported")
 

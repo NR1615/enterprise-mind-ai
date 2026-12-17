@@ -36,6 +36,6 @@ def client():
 @pytest.fixture
 def as_user():
     """Replace Cognito validation with a fixed user. Returns that user so tests can change it."""
-    user = {"user_id": "user-123", "username": "alice", "groups": []}
+    user = {"user_id": "user-123", "username": "alice", "groups": [], "tenant_id": "acme"}
     app.dependency_overrides[get_current_user] = lambda: user
     return user

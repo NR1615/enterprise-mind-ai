@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   backend:
-    name: Backend (lint + tests)
+    name: Backend + infrastructure (lint + tests)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -29,10 +29,12 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements*.txt
       - run: pip install -r requirements-dev.txt
-      - run: ruff check .
-      - run: ruff format --check .
+      - run: ruff check . ../infrastructure
+      - run: ruff format --check . ../infrastructure
       # No AWS credentials exist here, so this also proves the tests are offline.
       - run: pytest
+      - name: Infrastructure tests (Cognito Lambda)
+        run: pytest ../infrastructure/tests
 
   frontend:
     name: Frontend (lint + build)
