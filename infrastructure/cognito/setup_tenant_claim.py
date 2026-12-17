@@ -24,14 +24,13 @@ then re-reads it and fails if anything else moved.
 """
 
 import argparse
-import base64
 import copy
-import hashlib
 import io
 import json
 import os
 import sys
 import time
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -44,6 +43,13 @@ LAMBDA_NAME = "enterprise-mind-pre-token-generation-dev"
 ROLE_NAME = f"{LAMBDA_NAME}-role"
 PERMISSION_SID = "cognito-pre-token-generation"
 HANDLER_FILE = Path(__file__).with_name("pre_token_generation.py")
+LAMBDA_SETTINGS = {
+    "Runtime": "python3.13",
+    "Architectures": ["arm64"],
+    "Handler": "pre_token_generation.handler",
+    "Timeout": 3,
+    "MemorySize": 128,
+}
 # Users must never edit these themselves: their tenant, verification flags, and
 # links to external identity providers.
 NEVER_USER_WRITABLE = {
@@ -169,7 +175,9 @@ class Setup:
 
     def role(self) -> str:
         try:
-            return self.iam.get_role(RoleName=ROLE_NAME)["Role"]["Arn"]
+            arn = self.iam.get_role(RoleName=ROLE_NAME)["Role"]["Arn"]
+            self.step(f"IAM role {ROLE_NAME}", False)
+            return arn
         except self.iam.exceptions.NoSuchEntityException:
             pass
         if not self.step(f"IAM role {ROLE_NAME}", True):
@@ -207,9 +215,34 @@ class Setup:
             zf.writestr(info, HANDLER_FILE.read_bytes())
         return buffer.getvalue()
 
+    def deployed_code(self) -> bytes | None:
+        """The handler file as deployed, however it was packaged (script or console)."""
+        location = self.lambda_.get_function(FunctionName=LAMBDA_NAME)["Code"]["Location"]
+        with urllib.request.urlopen(location, timeout=10) as response:  # presigned S3 URL
+            archive = zipfile.ZipFile(io.BytesIO(response.read()))
+        try:
+            return archive.read(HANDLER_FILE.name)
+        except KeyError:
+            return None
+
+    def function_drift(self, config: dict, role_arn: str) -> list[str]:
+        wanted = {
+            "Handler": LAMBDA_SETTINGS["Handler"],
+            "Runtime": LAMBDA_SETTINGS["Runtime"],
+            "Role": role_arn,
+            "Architectures": LAMBDA_SETTINGS["Architectures"],
+        }
+        drift = [
+            f"{k} is {config.get(k)!r}, want {v!r}" for k, v in wanted.items() if config.get(k) != v
+        ]
+        code = self.deployed_code()
+        if code is None:
+            drift.append(f"no {HANDLER_FILE.name} in the deployed code")
+        elif code.strip() != HANDLER_FILE.read_bytes().strip():
+            drift.append(f"deployed code differs from {HANDLER_FILE.name}")
+        return drift
+
     def function(self, role_arn: str) -> str:
-        code = self.build_zip()
-        code_hash = base64.b64encode(hashlib.sha256(code).digest()).decode()
         try:
             config = self.lambda_.get_function_configuration(FunctionName=LAMBDA_NAME)
         except self.lambda_.exceptions.ResourceNotFoundException:
@@ -220,16 +253,12 @@ class Setup:
                 # A brand-new IAM role takes a few seconds to become assumable.
                 for attempt in range(10):
                     try:
-                        config = self.lambda_.create_function(
+                        self.lambda_.create_function(
                             FunctionName=LAMBDA_NAME,
-                            Runtime="python3.13",
-                            Architectures=["arm64"],
                             Role=role_arn,
-                            Handler="pre_token_generation.handler",
-                            Code={"ZipFile": code},
-                            Timeout=3,
-                            MemorySize=128,
+                            Code={"ZipFile": self.build_zip()},
                             Description="Copies custom:tenant_id into Cognito access tokens",
+                            **LAMBDA_SETTINGS,
                         )
                         break
                     except ClientError as error:
@@ -237,10 +266,21 @@ class Setup:
                             raise
                         time.sleep(3)
                 self.lambda_.get_waiter("function_active_v2").wait(FunctionName=LAMBDA_NAME)
-        elif self.step(f"Lambda {LAMBDA_NAME} code", config["CodeSha256"] != code_hash, "update"):
-            self.lambda_.update_function_code(FunctionName=LAMBDA_NAME, ZipFile=code)
-            self.lambda_.get_waiter("function_updated_v2").wait(FunctionName=LAMBDA_NAME)
+            return self.lambda_arn
 
+        drift = self.function_drift(config, role_arn)
+        if self.step(f"Lambda {LAMBDA_NAME}", bool(drift), "; ".join(drift)):
+            self.lambda_.update_function_code(
+                FunctionName=LAMBDA_NAME,
+                ZipFile=self.build_zip(),
+                Architectures=LAMBDA_SETTINGS["Architectures"],
+            )
+            self.lambda_.get_waiter("function_updated_v2").wait(FunctionName=LAMBDA_NAME)
+            settings = {k: v for k, v in LAMBDA_SETTINGS.items() if k != "Architectures"}
+            self.lambda_.update_function_configuration(
+                FunctionName=LAMBDA_NAME, Role=role_arn, **settings
+            )
+            self.lambda_.get_waiter("function_updated_v2").wait(FunctionName=LAMBDA_NAME)
         return self.lambda_arn
 
     def invoke_permission(self) -> None:
