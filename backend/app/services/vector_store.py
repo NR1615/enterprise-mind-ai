@@ -67,6 +67,10 @@ def index_body(embedding_dimensions: int) -> dict:
                     # No "engine": OpenSearch Serverless chooses it (faiss) and
                     # rejects the parameter with a 400. faiss is what allows
                     # filtering during the kNN search, so create_index checks it.
+                    # Serverless also defaults to mode "on_disk" with 32x
+                    # quantization (1-bit vectors in memory, re-scored with full
+                    # precision from disk), the same as the previous index.
+                    # Phase 2's evaluation decides whether in_memory is worth it.
                     "method": {"name": "hnsw", "space_type": "l2"},
                 },
                 "indexed_at": {"type": "date"},
