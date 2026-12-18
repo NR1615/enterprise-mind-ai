@@ -64,9 +64,10 @@ def index_body(embedding_dimensions: int) -> dict:
                 "embedding": {
                     "type": "knn_vector",
                     "dimension": embedding_dimensions,
-                    # Same engine and distance as the current index (faiss
-                    # supports filtering during the kNN search).
-                    "method": {"name": "hnsw", "engine": "faiss", "space_type": "l2"},
+                    # No "engine": OpenSearch Serverless chooses it (faiss) and
+                    # rejects the parameter with a 400. faiss is what allows
+                    # filtering during the kNN search, so create_index checks it.
+                    "method": {"name": "hnsw", "space_type": "l2"},
                 },
                 "indexed_at": {"type": "date"},
             },
@@ -84,6 +85,15 @@ def create_index(index_name: str) -> bool:
 
     client.indices.create(index=index_name, body=index_body(get_settings().embedding_dimensions))
     logger.info("Created index %s", index_name)
+
+    # We can't request an engine on Serverless, so verify the one it chose.
+    engine = describe_index(index_name)["properties"]["embedding"]["method"].get("engine")
+    if engine != "faiss":
+        raise RuntimeError(
+            f"Index {index_name} uses vector engine {engine!r}, not faiss, so kNN "
+            "filtering won't work. Delete the index and investigate before using it."
+        )
+    logger.info("Vector engine is faiss: filtering during kNN search is supported")
     return True
 
 

@@ -15,12 +15,19 @@ def test_access_control_fields_are_exact_match_keywords():
         assert FIELDS[field]["type"] == "keyword", field
 
 
-def test_embedding_supports_filtering_during_knn_search():
+def test_embedding_is_a_512_dimension_hnsw_vector():
     embedding = FIELDS["embedding"]
 
     assert embedding["type"] == "knn_vector"
     assert embedding["dimension"] == 512
-    assert embedding["method"]["engine"] == "faiss"
+    assert embedding["method"]["name"] == "hnsw"
+
+
+def test_engine_is_not_requested_because_serverless_rejects_it():
+    # Found by running against the real service: Serverless answers 400
+    # "Field parameter 'engine' is not supported". create_index checks the
+    # engine Serverless chose instead.
+    assert "engine" not in FIELDS["embedding"]["method"]
 
 
 def test_index_has_knn_enabled():
