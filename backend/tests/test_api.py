@@ -65,12 +65,16 @@ def upload_body(**overrides):
     return {**body, **overrides}
 
 
-def fake_presign(monkeypatch):
-    monkeypatch.setattr(
-        documents,
-        "create_presigned_upload",
-        lambda key: {"url": "https://s3.example", "fields": {"key": key}},
-    )
+def fake_presign(monkeypatch) -> dict:
+    """Replace S3 presigning; return what the route asked to sign."""
+    seen = {}
+
+    def presign(key, filename, uploaded_by):
+        seen.update(key=key, filename=filename, uploaded_by=uploaded_by)
+        return {"url": "https://s3.example", "fields": {"key": key}}
+
+    monkeypatch.setattr(documents, "create_presigned_upload", presign)
+    return seen
 
 
 def test_upload_rejects_non_pdf(client, as_user):
@@ -88,19 +92,30 @@ def test_only_admins_can_upload_company_documents(client, as_user):
     assert response.status_code == 403
 
 
-def test_private_upload_key_is_built_from_the_user_id_not_the_filename(
+def test_private_upload_key_has_tenant_and_owner_from_the_token_not_the_filename(
     client, as_user, monkeypatch
 ):
-    fake_presign(monkeypatch)
+    seen = fake_presign(monkeypatch)
 
     response = client.post(
-        "/api/documents/upload-url", json=upload_body(filename="../../company/hack.pdf")
+        "/api/documents/upload-url", json=upload_body(filename="../../company/globex/hack.pdf")
     )
 
     data = response.json()
     assert response.status_code == 200
-    assert data["object_key"] == f"private/user-123/{data['document_id']}.pdf"
+    assert data["object_key"] == f"private/acme/user-123/{data['document_id']}.pdf"
     assert data["original_filename"] == "hack.pdf"
+    assert seen == {"key": data["object_key"], "filename": "hack.pdf", "uploaded_by": "user-123"}
+
+
+def test_tenant_in_the_request_body_cannot_choose_the_key(client, as_user, monkeypatch):
+    fake_presign(monkeypatch)
+
+    response = client.post(
+        "/api/documents/upload-url", json={**upload_body(), "tenant_id": "globex"}
+    )
+
+    assert response.json()["object_key"].startswith("private/acme/")
 
 
 def test_admin_can_upload_company_documents(client, as_user, monkeypatch):
@@ -109,8 +124,9 @@ def test_admin_can_upload_company_documents(client, as_user, monkeypatch):
 
     response = client.post("/api/documents/upload-url", json=upload_body(scope="company"))
 
+    data = response.json()
     assert response.status_code == 200
-    assert response.json()["object_key"].startswith("company/")
+    assert data["object_key"] == f"company/acme/{data['document_id']}.pdf"
 
 
 def test_unauthenticated_chat_endpoint_is_gone(client):

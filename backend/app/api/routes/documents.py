@@ -6,18 +6,16 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.core.security import get_tenant_user, is_admin
 from app.schemas import UploadRequest, UploadResponse
-from app.services.storage import PDF_CONTENT_TYPE, UPLOAD_URL_TTL_SECONDS, create_presigned_upload
+from app.services.storage import (
+    PDF_CONTENT_TYPE,
+    UPLOAD_URL_TTL_SECONDS,
+    build_object_key,
+    create_presigned_upload,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/documents", tags=["Documents"])
-
-
-def build_object_key(scope: str, user_id: str, document_id: str) -> str:
-    # The key is built on the server from trusted values. Never from the filename.
-    if scope == "private":
-        return f"private/{user_id}/{document_id}.pdf"
-    return f"company/{document_id}.pdf"
 
 
 @router.post("/upload-url", response_model=UploadResponse)
@@ -28,11 +26,14 @@ def generate_upload_url(request: UploadRequest, user: dict = Depends(get_tenant_
     if request.scope == "company" and not is_admin(user):
         raise HTTPException(status_code=403, detail="Admin access required")
 
+    # Everything in the key comes from the signed token or the server, never
+    # from the request: tenant and owner from the token, the ID from uuid4.
     document_id = str(uuid4())
-    key = build_object_key(request.scope, user["user_id"], document_id)
+    key = build_object_key(request.scope, user["tenant_id"], user["user_id"], document_id)
+    filename = PurePath(request.filename.replace("\\", "/")).name
 
     try:
-        upload = create_presigned_upload(key)
+        upload = create_presigned_upload(key, filename=filename, uploaded_by=user["user_id"])
     except Exception as exc:
         logger.exception("Failed to create presigned upload")
         raise HTTPException(
@@ -41,7 +42,7 @@ def generate_upload_url(request: UploadRequest, user: dict = Depends(get_tenant_
 
     return {
         "document_id": document_id,
-        "original_filename": PurePath(request.filename.replace("\\", "/")).name,
+        "original_filename": filename,
         "scope": request.scope,
         "object_key": key,
         "upload_url": upload["url"],
