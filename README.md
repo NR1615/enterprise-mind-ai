@@ -151,7 +151,7 @@ docker compose --profile worker up --build   # also start the ingestion worker
 cd backend
 python3.13 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
-python -m scripts.create_index               # once: create the vector index
+python -m scripts.create_index documents-v1 --apply   # once: create the vector index
 uvicorn app.main:app --reload                # API on :8000
 python -m app.workers.ingestion_worker       # in a second terminal
 

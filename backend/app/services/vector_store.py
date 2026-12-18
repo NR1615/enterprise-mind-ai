@@ -36,35 +36,61 @@ def get_client() -> OpenSearch:
     )
 
 
-def create_index() -> None:
-    settings = get_settings()
-    client = get_client()
+def index_body(embedding_dimensions: int) -> dict:
+    """Settings and mapping for a chunk index.
 
-    if client.indices.exists(index=settings.opensearch_index):
-        logger.info("Vector index %s already exists", settings.opensearch_index)
-        return
-
-    client.indices.create(
-        index=settings.opensearch_index,
-        body={
-            "settings": {"index": {"knn": True}},
-            "mappings": {
-                "properties": {
-                    "document_id": {"type": "keyword"},
-                    "source": {"type": "keyword"},
-                    "page": {"type": "integer"},
-                    "text": {"type": "text"},
-                    "tenant_id": {"type": "keyword"},
-                    "embedding": {
-                        "type": "knn_vector",
-                        "dimension": settings.embedding_dimensions,
-                        "method": {"name": "hnsw", "space_type": "l2"},
-                    },
-                }
+    A field's type can never change once it exists, so every field is declared
+    up front, and "dynamic": "strict" rejects any document with an undeclared
+    field instead of letting OpenSearch guess its type.
+    """
+    return {
+        "settings": {"index": {"knn": True}},
+        "mappings": {
+            "dynamic": "strict",
+            "properties": {
+                # Access control. These are keyword (exact value, not split into
+                # words) because security filters must match exactly.
+                "tenant_id": {"type": "keyword"},
+                "scope": {"type": "keyword"},  # "company" or "private"
+                "owner_id": {"type": "keyword"},  # Cognito sub; absent for company docs
+                # Identity and citations.
+                "document_id": {"type": "keyword"},
+                "filename": {"type": "keyword"},  # original name shown to users
+                "source_key": {"type": "keyword"},  # S3 object key
+                "page": {"type": "integer"},
+                "chunk_index": {"type": "integer"},
+                # Content: text is analyzed for full-text (BM25) search later.
+                "text": {"type": "text"},
+                "embedding": {
+                    "type": "knn_vector",
+                    "dimension": embedding_dimensions,
+                    # Same engine and distance as the current index (faiss
+                    # supports filtering during the kNN search).
+                    "method": {"name": "hnsw", "engine": "faiss", "space_type": "l2"},
+                },
+                "indexed_at": {"type": "date"},
             },
         },
-    )
-    logger.info("Created vector index %s", settings.opensearch_index)
+    }
+
+
+def create_index(index_name: str) -> bool:
+    """Create index_name if it doesn't exist. Return True if it was created."""
+    client = get_client()
+
+    if client.indices.exists(index=index_name):
+        logger.info("Index %s already exists; nothing changed", index_name)
+        return False
+
+    client.indices.create(index=index_name, body=index_body(get_settings().embedding_dimensions))
+    logger.info("Created index %s", index_name)
+    return True
+
+
+def describe_index(index_name: str) -> dict:
+    """Return the live mapping of index_name, as OpenSearch stores it."""
+    mapping = get_client().indices.get_mapping(index=index_name)
+    return next(iter(mapping.values()))["mappings"]
 
 
 def index_chunk(chunk_id: str, record: dict) -> None:
