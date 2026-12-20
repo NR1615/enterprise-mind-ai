@@ -32,7 +32,7 @@ def test_answer_question_skips_the_llm_when_nothing_is_retrieved(monkeypatch):
 
     monkeypatch.setattr(rag, "generate", fail_if_called)
 
-    result = rag.answer_question("anything", tenant_id="demo")
+    result = rag.answer_question("anything", tenant_id="demo", user_id="u1")
 
     assert result == {"answer": rag.NO_MATCHES_ANSWER, "sources": []}
 
@@ -49,7 +49,7 @@ def test_answer_question_sends_retrieved_context_to_the_llm(monkeypatch):
 
     monkeypatch.setattr(rag, "generate", fake_generate)
 
-    result = rag.answer_question("How often can I work remotely?", tenant_id="demo")
+    result = rag.answer_question("How often can I work remotely?", tenant_id="demo", user_id="u1")
 
     assert result["answer"] == "Three days a week [1]."
     assert len(result["sources"]) == 2

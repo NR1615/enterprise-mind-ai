@@ -62,8 +62,10 @@ def build_prompt(question: str, chunks: list[RetrievedChunk]) -> tuple[str, list
     return user_message, sources
 
 
-def answer_question(question: str, tenant_id: str, top_k: int = 3) -> dict:
-    chunks = vector_store.search(embed_text(question), tenant_id=tenant_id, top_k=top_k)
+def answer_question(question: str, tenant_id: str, user_id: str, top_k: int = 3) -> dict:
+    chunks = vector_store.search(
+        embed_text(question), tenant_id=tenant_id, user_id=user_id, top_k=top_k
+    )
     logger.info("Retrieved %d chunks", len(chunks))
 
     if not chunks:

@@ -111,28 +111,69 @@ def index_chunk(chunk_id: str, record: dict) -> None:
     get_client().index(index=get_settings().opensearch_index, id=chunk_id, body=record)
 
 
-def search(vector: list[float], tenant_id: str, top_k: int = 3) -> list[RetrievedChunk]:
-    # TODO(phase-1): this filters after the kNN search, so top_k is taken
-    # across all tenants before the tenant filter drops results. Move the
-    # filter inside the knn clause to filter during the search instead.
+def access_filter(tenant_id: str, user_id: str) -> dict:
+    """Chunks this user may read: their company's shared documents plus their own private ones.
+
+    Both IDs come from the verified access token. An empty value would widen or
+    break the filter, so refuse it rather than search with it.
+    """
+    if not tenant_id or not user_id:
+        raise ValueError("tenant_id and user_id are required to search")
+    return {
+        "bool": {
+            "filter": [{"term": {"tenant_id": tenant_id}}],
+            "should": [
+                {"term": {"scope": "company"}},
+                {
+                    "bool": {
+                        "filter": [
+                            {"term": {"scope": "private"}},
+                            {"term": {"owner_id": user_id}},
+                        ]
+                    }
+                },
+            ],
+            "minimum_should_match": 1,
+        }
+    }
+
+
+def knn_query(vector: list[float], tenant_id: str, user_id: str, top_k: int) -> dict:
+    """A kNN search that filters *during* the search, not after it.
+
+    With the filter inside the knn clause, the faiss engine only considers
+    chunks the user may read, so all top_k results are usable. A filter placed
+    next to the knn clause would run afterwards: the top_k nearest chunks are
+    picked across every tenant first, and the filter can then leave fewer
+    results, or none.
+    """
+    return {
+        "size": top_k,
+        "_source": ["document_id", "filename", "page", "text"],
+        "query": {
+            "knn": {
+                "embedding": {
+                    "vector": vector,
+                    "k": top_k,
+                    "filter": access_filter(tenant_id, user_id),
+                }
+            }
+        },
+    }
+
+
+def search(
+    vector: list[float], tenant_id: str, user_id: str, top_k: int = 3
+) -> list[RetrievedChunk]:
     response = get_client().search(
         index=get_settings().opensearch_index,
-        body={
-            "size": top_k,
-            "_source": ["document_id", "source", "page", "text"],
-            "query": {
-                "bool": {
-                    "must": [{"knn": {"embedding": {"vector": vector, "k": top_k}}}],
-                    "filter": [{"term": {"tenant_id": tenant_id}}],
-                }
-            },
-        },
+        body=knn_query(vector, tenant_id, user_id, top_k),
     )
 
     return [
         RetrievedChunk(
             document_id=str(hit["_source"]["document_id"]),
-            source=hit["_source"]["source"],
+            source=hit["_source"]["filename"],
             page=hit["_source"]["page"],
             text=hit["_source"]["text"],
             score=hit["_score"],

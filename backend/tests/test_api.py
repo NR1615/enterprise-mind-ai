@@ -22,7 +22,7 @@ def test_rag_chat_returns_answer_and_sources(client, as_user, monkeypatch):
     monkeypatch.setattr(
         rag,
         "answer_question",
-        lambda question, tenant_id: {
+        lambda question, tenant_id, user_id: {
             "answer": "Yes [1].",
             "sources": [
                 {
@@ -137,13 +137,14 @@ def test_unauthenticated_chat_endpoint_is_gone(client):
 def test_rag_chat_uses_the_token_tenant_and_ignores_one_in_the_body(client, as_user, monkeypatch):
     seen = {}
 
-    def fake_answer(question, tenant_id):
-        seen["tenant_id"] = tenant_id
+    def fake_answer(question, tenant_id, user_id):
+        seen.update(tenant_id=tenant_id, user_id=user_id)
         return {"answer": "ok", "sources": []}
 
     monkeypatch.setattr(rag, "answer_question", fake_answer)
 
-    # The attack from the design discussion: ask for another company's data.
-    client.post("/rag/chat", json={"message": "hi", "tenant_id": "globex"})
+    # The attack from the design discussion: ask for another company's data,
+    # or for another user's private documents.
+    client.post("/rag/chat", json={"message": "hi", "tenant_id": "globex", "user_id": "bob"})
 
-    assert seen["tenant_id"] == "acme"
+    assert seen == {"tenant_id": "acme", "user_id": "user-123"}
