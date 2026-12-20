@@ -35,7 +35,7 @@ class Settings(BaseSettings):
 
     # Vector search
     opensearch_endpoint: str
-    opensearch_index: str = "research-documents"
+    opensearch_index: str = "documents-v1"
 
     # Models
     bedrock_model_id: str = "us.amazon.nova-micro-v1:0"

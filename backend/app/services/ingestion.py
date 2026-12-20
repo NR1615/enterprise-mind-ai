@@ -1,54 +1,76 @@
 """Ingestion pipeline: S3 PDF -> chunks -> embeddings -> vector index."""
 
-import hashlib
 import logging
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 
+from pypdf.errors import PyPdfError
+
 from app.services import vector_store
-from app.services.embeddings import embed_text
+from app.services.embeddings import embed_many
 from app.services.pdf import extract_and_chunk
-from app.services.storage import download_document
+from app.services.storage import ObjectLocation, download_document
 
 logger = logging.getLogger(__name__)
 
 
-def make_document_id(tenant_id: str, s3_key: str) -> str:
-    """Deterministic ID: re-ingesting the same object overwrites it instead of duplicating it."""
-    return hashlib.sha256(f"{tenant_id}:{s3_key}".encode()).hexdigest()
+class PermanentIngestionError(ValueError):
+    """Retrying can never succeed (bad event, wrong path, not a readable PDF).
+
+    The worker deletes these messages instead of retrying them. Anything else
+    is treated as temporary and retried, then moved to the dead-letter queue.
+    """
 
 
-def ingest_document(s3_key: str, tenant_id: str) -> dict:
-    if not s3_key.startswith("company/"):
-        raise ValueError("Only company documents are supported.")
-    if not tenant_id:
-        raise ValueError("Tenant ID is required.")
-
-    document_id = make_document_id(tenant_id, s3_key)
-
-    with tempfile.TemporaryDirectory() as temp_dir:
-        local_path = download_document(s3_key, Path(temp_dir) / "document.pdf")
-        chunks = extract_and_chunk(local_path)
-
-    if not chunks:
-        raise ValueError("No chunks extracted from document.")
-
-    logger.info("Extracted %d chunks from %s", len(chunks), s3_key)
-
-    # TODO(phase-1): embed in parallel and write with the bulk API.
-    for i, chunk in enumerate(chunks, start=1):
-        vector_store.index_chunk(
-            chunk_id=f"{document_id}_{i}",
-            record={
-                "document_id": document_id,
-                "source": s3_key,
+def build_records(
+    location: ObjectLocation,
+    filename: str,
+    uploaded_by: str,
+    chunks: list[dict],
+    vectors: list[list[float]],
+    indexed_at: str,
+) -> list[tuple[str, dict]]:
+    """One (chunk_id, record) per chunk, with exactly the fields of the documents-v1 mapping."""
+    return [
+        (
+            f"{location.document_id}_{i}",
+            {
+                "tenant_id": location.tenant_id,
+                "scope": location.scope,
+                # Private: the owner in the key. Company: the uploader, for the audit trail.
+                "owner_id": location.owner_id or uploaded_by,
+                "document_id": location.document_id,
+                "filename": filename,
+                "source_key": location.key,
                 "page": chunk["page"],
+                "chunk_index": i,
                 "text": chunk["text"],
-                "tenant_id": tenant_id,
-                "scope": "company",
-                "embedding": embed_text(chunk["text"]),
+                "embedding": vector,
+                "indexed_at": indexed_at,
             },
         )
-        logger.info("Indexed chunk %d/%d", i, len(chunks))
+        for i, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True))
+    ]
 
-    return {"document_id": document_id, "chunks_indexed": len(chunks), "status": "indexed"}
+
+def ingest_document(location: ObjectLocation, filename: str, uploaded_by: str) -> dict:
+    with tempfile.TemporaryDirectory() as temp_dir:
+        local_path = download_document(location.key, Path(temp_dir) / "document.pdf")
+        try:
+            chunks = extract_and_chunk(local_path)
+        except PyPdfError as exc:
+            raise PermanentIngestionError("Unreadable PDF") from exc
+
+    if not chunks:
+        raise PermanentIngestionError("No text could be extracted from the PDF")
+    logger.info("Extracted %d chunks from %s", len(chunks), location.key)
+
+    vectors = embed_many([chunk["text"] for chunk in chunks])
+    records = build_records(
+        location, filename, uploaded_by, chunks, vectors, datetime.now(UTC).isoformat()
+    )
+    indexed = vector_store.bulk_index(records)
+    logger.info("Indexed %d chunks", indexed)
+
+    return {"document_id": location.document_id, "chunks_indexed": indexed, "status": "indexed"}

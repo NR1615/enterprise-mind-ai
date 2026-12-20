@@ -1,6 +1,7 @@
 """Text embeddings with Amazon Titan Text Embeddings V2."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 from app.core.aws import bedrock_runtime
 from app.core.config import get_settings
@@ -30,3 +31,15 @@ def embed_text(text: str) -> list[float]:
         )
 
     return embedding
+
+
+def embed_many(texts: list[str], max_workers: int = 4) -> list[list[float]]:
+    """Embed several texts at once, returning vectors in the same order as texts.
+
+    Each call waits mostly on the network, so a few threads give a near-linear
+    speedup. Keep max_workers small: Bedrock throttles bursts, and botocore
+    retries throttled calls on its own.
+    """
+    bedrock_runtime()  # create the shared client before the threads race to build it
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        return list(pool.map(embed_text, texts))

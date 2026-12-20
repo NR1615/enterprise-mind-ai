@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from urllib.parse import urlparse
 
-from opensearchpy import AWSV4SignerAuth, OpenSearch, RequestsHttpConnection
+from opensearchpy import AWSV4SignerAuth, OpenSearch, RequestsHttpConnection, helpers
 
 from app.core.aws import get_session
 from app.core.config import get_settings
@@ -107,8 +107,18 @@ def describe_index(index_name: str) -> dict:
     return next(iter(mapping.values()))["mappings"]
 
 
-def index_chunk(chunk_id: str, record: dict) -> None:
-    get_client().index(index=get_settings().opensearch_index, id=chunk_id, body=record)
+def bulk_index(records: list[tuple[str, dict]]) -> int:
+    """Write (chunk_id, record) pairs with the bulk API: one request per 100 chunks, not one each.
+
+    Raises if any chunk fails, so the worker keeps the message and retries.
+    Chunk IDs are deterministic, so a retry overwrites instead of duplicating.
+    """
+    index = get_settings().opensearch_index
+    actions = [
+        {"_index": index, "_id": chunk_id, "_source": record} for chunk_id, record in records
+    ]
+    indexed, _ = helpers.bulk(get_client(), actions, chunk_size=100)
+    return indexed
 
 
 def access_filter(tenant_id: str, user_id: str) -> dict:

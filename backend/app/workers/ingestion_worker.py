@@ -1,22 +1,33 @@
-"""SQS worker that indexes company PDFs uploaded to S3.
+"""SQS worker that indexes uploaded PDFs, company-wide and private.
 
 Flow: S3 upload -> EventBridge "Object Created" -> SQS -> this worker.
 Run with: python -m app.workers.ingestion_worker
+
+Who a document belongs to comes from its S3 key, which only the server can
+choose (see app/services/storage.py), never from anything in the file.
 """
 
 import json
 import logging
 from urllib.parse import unquote_plus
 
+from botocore.exceptions import ClientError
+
 from app.core.aws import s3, sqs
 from app.core.config import get_settings
 from app.core.logging import setup_logging
-from app.services.ingestion import ingest_document
-from app.services.storage import S3_MAX_OBJECT_BYTES
+from app.services.ingestion import PermanentIngestionError, ingest_document
+from app.services.storage import (
+    S3_MAX_OBJECT_BYTES,
+    ObjectLocation,
+    decode_filename,
+    parse_object_key,
+)
 
 logger = logging.getLogger(__name__)
 
 PDF_MAGIC_BYTES = b"%PDF-"
+MISSING_OBJECT_CODES = {"404", "NoSuchKey", "NotFound"}
 
 
 def validate_s3_event(body: str, expected_bucket: str) -> tuple[str, str]:
@@ -38,16 +49,22 @@ def validate_s3_event(body: str, expected_bucket: str) -> tuple[str, str]:
     # S3 URL-encodes keys in events (spaces arrive as "+").
     key = unquote_plus(key)
 
-    if not key.startswith("company/") or not key.lower().endswith(".pdf"):
+    if not key.startswith(("company/", "private/")) or not key.lower().endswith(".pdf"):
         raise ValueError("Unexpected object path")
 
     return bucket, key
 
 
-def inspect_document(bucket: str, key: str) -> int:
-    """Check the size and PDF signature without downloading the whole file."""
-    size = s3().head_object(Bucket=bucket, Key=key)["ContentLength"]
-    if not (0 < size <= S3_MAX_OBJECT_BYTES):
+def inspect_document(bucket: str, key: str) -> dict:
+    """Check size and PDF signature without downloading the file; return its S3 metadata."""
+    try:
+        head = s3().head_object(Bucket=bucket, Key=key)
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") in MISSING_OBJECT_CODES:
+            raise ValueError("Object no longer exists") from exc
+        raise  # anything else (throttling, network) is worth a retry
+
+    if not (0 < head["ContentLength"] <= S3_MAX_OBJECT_BYTES):
         raise ValueError("Invalid PDF file size")
 
     # A first check only, not malware scanning.
@@ -55,31 +72,71 @@ def inspect_document(bucket: str, key: str) -> int:
     if signature != PDF_MAGIC_BYTES:
         raise ValueError("File is not a valid PDF candidate")
 
-    return size
+    return head.get("Metadata", {})
 
 
-def process_message(message: dict, queue_url: str, expected_bucket: str) -> None:
-    bucket, key = validate_s3_event(message["Body"], expected_bucket)
-    logger.info("Processing s3://%s/%s", bucket, key)
+def read_upload_metadata(metadata: dict, location: ObjectLocation) -> tuple[str, str]:
+    """Return (filename, uploaded_by) from the metadata the upload policy signed.
 
-    size = inspect_document(bucket, key)
-    logger.info("Validated PDF: %d bytes", size)
+    boto3 returns metadata keys lowercased and without the "x-amz-meta-" prefix.
+    """
+    filename = metadata.get("original-filename")
+    uploaded_by = metadata.get("uploaded-by")
+    if not filename or not uploaded_by:
+        raise ValueError("Upload metadata is missing")
+    # The signed policy already guarantees this; checking again costs nothing.
+    if location.scope == "private" and uploaded_by != location.owner_id:
+        raise ValueError("Uploader does not match the private owner")
+    return decode_filename(filename), uploaded_by
 
-    # TODO(phase-1): take the tenant from the object metadata instead of "demo".
-    result = ingest_document(s3_key=key, tenant_id="demo")
-    logger.info("Ingestion result: %s", result)
 
-    # Acknowledge only after every chunk is indexed. If the worker crashes
+def process_message(message: dict, expected_bucket: str) -> dict:
+    """Ingest one message. Raises PermanentIngestionError if retrying can never help."""
+    try:
+        bucket, key = validate_s3_event(message["Body"], expected_bucket)
+        location = parse_object_key(key)
+        metadata = inspect_document(bucket, key)
+        filename, uploaded_by = read_upload_metadata(metadata, location)
+    except ValueError as exc:  # includes malformed JSON
+        raise PermanentIngestionError(str(exc)) from exc
+
+    logger.info("Processing %s (%s, tenant %s)", key, location.scope, location.tenant_id)
+    return ingest_document(location, filename, uploaded_by)
+
+
+def handle_message(message: dict, queue_url: str, expected_bucket: str) -> str:
+    """Process a message and decide its fate: "indexed", "dropped" or "retry"."""
+    try:
+        result = process_message(message, expected_bucket)
+    except PermanentIngestionError as exc:
+        # A retry would fail the same way, five times, then sit in the DLQ.
+        logger.warning("Dropping message that can never succeed: %s", exc)
+        outcome = "dropped"
+    except Exception:
+        # Temporary (throttling, network, OpenSearch). Leave the message: it
+        # becomes visible again after the visibility timeout, and after
+        # maxReceiveCount attempts SQS moves it to the dead-letter queue.
+        logger.exception("Ingestion failed; message kept for retry")
+        return "retry"
+    else:
+        logger.info("Ingestion result: %s", result)
+        outcome = "indexed"
+
+    # Delete only after success or a permanent failure. If the worker crashes
     # before this line, SQS delivers the message again.
     sqs().delete_message(QueueUrl=queue_url, ReceiptHandle=message["ReceiptHandle"])
-    logger.info("SQS message acknowledged")
+    return outcome
 
 
 def main() -> None:
     setup_logging()
     settings = get_settings()
     queue_url = sqs().get_queue_url(QueueName=settings.sqs_queue_name)["QueueUrl"]
-    logger.info("Ingestion worker listening on %s", settings.sqs_queue_name)
+    logger.info(
+        "Ingestion worker listening on %s, indexing into %s",
+        settings.sqs_queue_name,
+        settings.opensearch_index,
+    )
 
     while True:
         response = sqs().receive_message(
@@ -89,12 +146,7 @@ def main() -> None:
             VisibilityTimeout=300,
         )
         for message in response.get("Messages", []):
-            try:
-                process_message(message, queue_url, settings.s3_bucket)
-            except Exception:
-                # TODO(phase-1): delete messages that fail validation, since a
-                # retry can never succeed; leave only transient failures for retry.
-                logger.exception("Ingestion failed; message kept for retry or DLQ")
+            handle_message(message, queue_url, settings.s3_bucket)
 
 
 if __name__ == "__main__":
