@@ -1,7 +1,6 @@
 import { useState } from "react";
-import type { ConversationSummary, LibraryDocument } from "./api";
-import DocumentLibrary from "./DocumentLibrary";
-import { ChevronIcon, CloseIcon, LogoutIcon, PencilIcon, PlusIcon, TrashIcon } from "./icons";
+import type { ConversationSummary } from "./api";
+import { CloseIcon, LogoutIcon, PencilIcon, PlusIcon, TrashIcon, VaultIcon } from "./icons";
 
 type Props = {
   open: boolean; // the drawer, on small screens
@@ -13,10 +12,9 @@ type Props = {
   onNewChat: () => void;
   onRename: (id: string, title: string) => void;
   onDelete: (id: string) => void;
-  documents: LibraryDocument[] | null;
-  documentsError: string;
-  documentsCheckedAt: number;
-  onRetryDocuments: () => void;
+  onOpenVaults: () => void;
+  vaultsActive: boolean;
+  vaultCounts: { private: number; company: number } | null;
   email: string | null;
   tenantId: string;
   isAdmin: boolean;
@@ -143,13 +141,12 @@ function ConversationRow({
 }
 
 export default function Sidebar(props: Props) {
-  const [documentsOpen, setDocumentsOpen] = useState(true);
   const { conversations } = props;
 
   return (
     <>
       {props.open && <div className="drawer-backdrop" onClick={props.onClose} aria-hidden="true" />}
-      <aside className={`sidebar ${props.open ? "open" : ""}`} aria-label="Chats and documents">
+      <aside className={`sidebar ${props.open ? "open" : ""}`} aria-label="Chats and vaults">
         <div className="sidebar-top">
           <div className="brand">
             <span className="brand-mark" aria-hidden="true">
@@ -166,6 +163,21 @@ export default function Sidebar(props: Props) {
           <PlusIcon size={16} />
           New chat
           <kbd>⇧⌘O</kbd>
+        </button>
+
+        <button
+          className={`nav-item ${props.vaultsActive ? "active" : ""}`}
+          type="button"
+          aria-current={props.vaultsActive ? "page" : undefined}
+          onClick={props.onOpenVaults}
+        >
+          <VaultIcon size={16} />
+          Vaults
+          {props.vaultCounts && (
+            <span className="count" title="My vault · Company vault">
+              {props.vaultCounts.private} · {props.vaultCounts.company}
+            </span>
+          )}
         </button>
 
         <nav className="chat-history" aria-label="Chat history">
@@ -203,27 +215,6 @@ export default function Sidebar(props: Props) {
               </section>
             ))}
         </nav>
-
-        <div className={`documents-panel ${documentsOpen ? "open" : ""}`}>
-          <button
-            type="button"
-            className="panel-toggle"
-            aria-expanded={documentsOpen}
-            onClick={() => setDocumentsOpen((open) => !open)}
-          >
-            <ChevronIcon size={14} className="chevron" />
-            Documents
-            {props.documents && <span className="count">{props.documents.length}</span>}
-          </button>
-          {documentsOpen && (
-            <DocumentLibrary
-              documents={props.documents}
-              error={props.documentsError}
-              checkedAt={props.documentsCheckedAt}
-              onRetry={props.onRetryDocuments}
-            />
-          )}
-        </div>
 
         <div className="account">
           <span className="account-avatar" aria-hidden="true">

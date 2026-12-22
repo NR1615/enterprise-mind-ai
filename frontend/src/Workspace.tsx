@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
+import type { LibraryDocument } from "./api";
 import ChatView from "./ChatView";
 import { MenuIcon, PlusIcon } from "./icons";
 import Sidebar from "./Sidebar";
 import { useToast } from "./toasts";
 import { useConversations } from "./useConversations";
 import { useDocuments } from "./useDocuments";
+import VaultsPage from "./VaultsPage";
+
+// What a new chat starts with, when it is opened from a vault.
+type Seed = { attachments: string[]; focus: string | null };
+const NO_SEED: Seed = { attachments: [], focus: null };
 
 type Props = {
   tenantId: string;
@@ -14,7 +20,7 @@ type Props = {
 };
 
 /**
- * The signed-in app: sidebar + one chat.
+ * The signed-in app: sidebar + one chat, or the Vaults page.
  *
  * `activeId` is the open conversation. `chatKey` decides when ChatView is
  * remounted: picking a chat or pressing New chat changes it, but a new chat
@@ -28,19 +34,40 @@ export default function Workspace({ tenantId, isAdmin, email, onSignOut }: Props
   const [activeId, setActiveId] = useState<string | null>(null);
   const [chatKey, setChatKey] = useState("new-0");
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [view, setView] = useState<"chat" | "vaults">("chat");
+  const [seed, setSeed] = useState<Seed>(NO_SEED);
 
-  const newChat = useCallback(() => {
+  const newChat = useCallback((start: Seed = NO_SEED) => {
     setActiveId(null);
+    setSeed(start);
     setChatKey(`new-${Date.now()}`);
+    setView("chat");
     setDrawerOpen(false);
   }, []);
 
   function openChat(id: string) {
-    if (id !== activeId) {
+    // Coming back from Vaults always remounts, so the chat reloads from the server.
+    if (id !== activeId || view === "vaults") {
       setActiveId(id);
       setChatKey(id);
     }
+    setView("chat");
     setDrawerOpen(false);
+  }
+
+  function openVaults() {
+    setView("vaults");
+    setDrawerOpen(false);
+  }
+
+  // "Ask" in a vault: a personal file is attached to a new chat, a company
+  // file becomes its focus (the search is narrowed to that document).
+  function askAbout(doc: LibraryDocument) {
+    newChat(
+      doc.scope === "private"
+        ? { attachments: [doc.document_id], focus: null }
+        : { attachments: [], focus: doc.document_id }
+    );
   }
 
   // ⇧⌘O (Ctrl+Shift+O on Windows and Linux) starts a new chat, as in ChatGPT.
@@ -56,7 +83,7 @@ export default function Workspace({ tenantId, isAdmin, email, onSignOut }: Props
   }, [newChat]);
 
   const active = history.conversations?.find((c) => c.id === activeId);
-  const title = active?.title ?? "New chat";
+  const title = view === "vaults" ? "Vaults" : (active?.title ?? "New chat");
 
   useEffect(() => {
     document.title = `${title} · EnterpriseMind`;
@@ -100,13 +127,19 @@ export default function Workspace({ tenantId, isAdmin, email, onSignOut }: Props
         conversationsError={history.error}
         activeId={activeId}
         onSelect={openChat}
-        onNewChat={newChat}
+        onNewChat={() => newChat()}
+        onOpenVaults={openVaults}
+        vaultsActive={view === "vaults"}
         onRename={(id, t) => void rename(id, t)}
         onDelete={(id) => void remove(id)}
-        documents={library.documents}
-        documentsError={library.error}
-        documentsCheckedAt={library.checkedAt}
-        onRetryDocuments={() => void library.reload()}
+        vaultCounts={
+          library.documents
+            ? {
+                private: library.documents.filter((d) => d.scope === "private").length,
+                company: library.documents.filter((d) => d.scope === "company").length,
+              }
+            : null
+        }
         email={email}
         tenantId={tenantId}
         isAdmin={isAdmin}
@@ -121,22 +154,36 @@ export default function Workspace({ tenantId, isAdmin, email, onSignOut }: Props
           <h1 className="chat-title" title={title}>
             {title}
           </h1>
-          <button className="icon-button menu-button" type="button" aria-label="New chat" onClick={newChat}>
+          <button className="icon-button menu-button" type="button" aria-label="New chat" onClick={() => newChat()}>
             <PlusIcon />
           </button>
         </header>
 
-        <ChatView
-          key={chatKey}
-          initialId={chatKey.startsWith("new-") ? null : chatKey}
-          tenantId={tenantId}
-          isAdmin={isAdmin}
-          documents={library.documents}
-          onConversationStarted={onConversationStarted}
-          onTitle={onTitle}
-          onActivity={onActivity}
-          onUploaded={() => void library.reload()}
-        />
+        {view === "vaults" ? (
+          <VaultsPage
+            documents={library.documents}
+            error={library.error}
+            checkedAt={library.checkedAt}
+            tenantId={tenantId}
+            isAdmin={isAdmin}
+            onChanged={() => void library.reload()}
+            onAsk={askAbout}
+          />
+        ) : (
+          // Coming back from Vaults remounts the chat; it reloads from the server.
+          <ChatView
+            key={chatKey}
+            initialId={chatKey.startsWith("new-") ? null : chatKey}
+            initialAttachments={seed.attachments}
+            initialFocus={seed.focus}
+            tenantId={tenantId}
+            documents={library.documents}
+            onConversationStarted={onConversationStarted}
+            onTitle={onTitle}
+            onActivity={onActivity}
+            onUploaded={() => void library.reload()}
+          />
+        )}
       </main>
     </div>
   );

@@ -47,6 +47,16 @@ export async function fetchDocuments(): Promise<LibraryDocument[]> {
   return list as LibraryDocument[];
 }
 
+/** Delete a file from a vault: anyone from their own, admins from the company vault. */
+export async function deleteDocument(vault: Scope, documentId: string): Promise<void> {
+  const token = await getAccessToken();
+  const response = await fetch(
+    `${API_URL}/api/documents/${vault}/${encodeURIComponent(documentId)}`,
+    { method: "DELETE", headers: { Authorization: `Bearer ${token}` } }
+  );
+  if (!response.ok) throw new Error(await errorDetail(response, "Could not delete the file"));
+}
+
 export const MAX_UPLOAD_BYTES = 9 * 1024 * 1024;
 
 /** Check a file before asking the server for anything. Returns an error message, or null. */
@@ -131,6 +141,7 @@ export type ConversationSummary = {
   title: string;
   created_at: string;
   updated_at: string;
+  attachments?: string[]; // personal files attached to this chat
 };
 
 export type StoredMessage = {
@@ -186,7 +197,7 @@ export async function deleteConversation(id: string): Promise<void> {
 // --- chat -----------------------------------------------------------------------
 
 export type StreamEvent =
-  | { type: "conversation"; conversation_id: string; title: string }
+  | { type: "conversation"; conversation_id: string; title: string; attachments: string[] }
   | { type: "sources"; sources: Source[] }
   | { type: "delta"; text: string }
   | { type: "title"; title: string }
@@ -203,15 +214,28 @@ export type StreamEvent =
  * Earlier turns are not sent: the server loads them from the saved
  * conversation. Aborting `signal` is the Stop button.
  */
+export type AskOptions = {
+  conversationId: string | null;
+  // The chat's attached personal files: the full set, which replaces the saved one.
+  attachments: string[];
+  // Optionally, answer from these company documents only.
+  documentIds: string[];
+};
+
 export async function streamChat(
   message: string,
-  conversationId: string | null,
+  options: AskOptions,
   signal: AbortSignal,
   onEvent: (event: StreamEvent) => void
 ): Promise<void> {
   const response = await authorized("/rag/chat/stream", {
     method: "POST",
-    body: JSON.stringify({ message, conversation_id: conversationId }),
+    body: JSON.stringify({
+      message,
+      conversation_id: options.conversationId,
+      attachments: options.attachments,
+      document_ids: options.documentIds,
+    }),
     signal,
   });
   if (!response.ok || !response.body) {
