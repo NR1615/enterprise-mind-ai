@@ -184,6 +184,10 @@ def deletions(monkeypatch):
     record = {"chunks": [], "files": [], "present": True}
     monkeypatch.setattr(documents_route, "object_exists", lambda key: record["present"])
     monkeypatch.setattr(documents_route, "chunk_count", lambda key: 39)
+    record["extracted"] = []
+    monkeypatch.setattr(
+        documents_route, "delete_extracted", lambda *ids: record["extracted"].append(ids)
+    )
     monkeypatch.setattr(
         documents_route,
         "delete_document_chunks",
@@ -203,6 +207,7 @@ def test_a_user_deletes_from_their_own_vault(client, as_user, deletions):
     assert response.status_code == 204
     assert deletions["chunks"] == [("acme", DOC_A, 39)]  # deleted by ID, count from the tag
     assert deletions["files"] == [f"private/acme/user-123/{DOC_A}.pdf"]  # only their own folder
+    assert deletions["extracted"] == [("acme", "user-123", DOC_A)]  # its saved text goes too
 
 
 def test_only_admins_delete_company_documents(client, as_user, deletions):

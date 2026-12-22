@@ -56,6 +56,8 @@ def _summary(item: dict) -> dict:
         "title": item["title"],
         "created_at": item["created_at"],
         "updated_at": item["updated_at"],
+        # IDs of personal files attached to this chat (stored on the conversation item).
+        "attachments": list(item.get("attachments", [])),
     }
 
 
@@ -161,6 +163,17 @@ def rename_conversation(tenant_id: str, user_id: str, conversation_id: str, titl
             return False
         raise
     return True
+
+
+def set_attachments(
+    tenant_id: str, user_id: str, conversation_id: str, document_ids: list[str]
+) -> None:
+    _table().update_item(
+        Key={"pk": owner_key(tenant_id, user_id), "sk": f"CONV#{conversation_id}"},
+        UpdateExpression="SET attachments = :ids",
+        ConditionExpression="attribute_exists(sk)",
+        ExpressionAttributeValues={":ids": list(document_ids)},
+    )
 
 
 def delete_conversation(tenant_id: str, user_id: str, conversation_id: str) -> bool:

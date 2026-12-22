@@ -14,11 +14,31 @@ from fastapi.responses import StreamingResponse
 
 from app.core.security import get_tenant_user
 from app.schemas import ChatRequest, RagResponse
-from app.services import conversations, rag
+from app.services import attachments, conversations, rag
+from app.services.storage import build_object_key, object_exists
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Chat"])
+
+
+def check_attachments(request: ChatRequest, user: dict) -> list[str] | None:
+    """Each attached file must be the caller's own, and its text ready to read.
+
+    Only the caller's own folder is ever looked at (the key comes from the
+    token), so naming someone else's document ID simply isn't found.
+    """
+    if request.attachments is None:
+        return None
+    tenant_id, user_id = user["tenant_id"], user["user_id"]
+    ids = list(dict.fromkeys(str(doc_id) for doc_id in request.attachments))  # dedupe, keep order
+    for doc_id in ids:
+        if object_exists(attachments.extracted_key(tenant_id, user_id, doc_id)):
+            continue
+        if object_exists(build_object_key("private", tenant_id, user_id, doc_id)):
+            raise HTTPException(status_code=409, detail="An attached file is still being processed")
+        raise HTTPException(status_code=404, detail="Attached file not found")
+    return ids
 
 
 def start_turn(request: ChatRequest, user: dict) -> tuple[dict, bool, list[dict]]:
@@ -28,6 +48,7 @@ def start_turn(request: ChatRequest, user: dict) -> tuple[dict, bool, list[dict]
     question is saved, so it holds only the earlier turns.
     """
     tenant_id, user_id = user["tenant_id"], user["user_id"]
+    attached = check_attachments(request, user)  # before anything is created
     if request.conversation_id is None:
         conversation = conversations.create_conversation(
             tenant_id, user_id, title=rag.fallback_title(request.message)
@@ -47,15 +68,20 @@ def start_turn(request: ChatRequest, user: dict) -> tuple[dict, bool, list[dict]
         ]
         is_new = False
 
+    if attached is not None and attached != conversation["attachments"]:
+        conversations.set_attachments(tenant_id, user_id, conversation["id"], attached)
+        conversation = {**conversation, "attachments": attached}
+
     conversations.add_message(tenant_id, user_id, conversation["id"], "user", request.message)
     return conversation, is_new, history
 
 
-def narrowing(request: ChatRequest) -> dict:
-    """The vault or documents picked in the composer, as search arguments."""
+def narrowing(request: ChatRequest, conversation: dict) -> dict:
+    """What to search: the vault or documents picked, plus the chat's attached files."""
     return {
         "vault": request.vault,
         "document_ids": [str(doc_id) for doc_id in request.document_ids] or None,
+        "attachment_ids": conversation["attachments"] or None,
     }
 
 
@@ -93,7 +119,7 @@ def rag_chat(request: ChatRequest, user: dict = Depends(get_tenant_user)) -> dic
             tenant_id=user["tenant_id"],
             user_id=user["user_id"],
             history=history,
-            **narrowing(request),
+            **narrowing(request, conversation),
         )
     except HTTPException:
         raise
@@ -127,7 +153,7 @@ def rag_chat_stream(request: ChatRequest, user: dict = Depends(get_tenant_user))
             tenant_id=user["tenant_id"],
             user_id=user["user_id"],
             history=history,
-            **narrowing(request),
+            **narrowing(request, conversation),
         )
     except HTTPException:
         raise
@@ -141,6 +167,7 @@ def rag_chat_stream(request: ChatRequest, user: dict = Depends(get_tenant_user))
                 "type": "conversation",
                 "conversation_id": conversation["id"],
                 "title": conversation["title"],
+                "attachments": conversation["attachments"],
             }
         )
         yield sse({"type": "sources", "sources": sources})

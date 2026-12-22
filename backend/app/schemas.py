@@ -18,6 +18,9 @@ class ChatRequest(BaseModel):
     # It can only shrink what the token already allows.
     vault: Literal["private", "company"] | None = None
     document_ids: list[UUID] = Field(default_factory=list, max_length=10)
+    # Personal files to attach to this chat. None keeps the chat's current
+    # attachments; a list replaces them ([] removes all).
+    attachments: list[UUID] | None = Field(default=None, max_length=5)
 
 
 class Source(BaseModel):
@@ -41,6 +44,7 @@ class ConversationSummary(BaseModel):
     title: str
     created_at: datetime
     updated_at: datetime
+    attachments: list[str] = []
 
 
 class StoredMessage(BaseModel):

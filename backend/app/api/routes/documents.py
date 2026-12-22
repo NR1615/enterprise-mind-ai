@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 
 from app.core.security import get_tenant_user, is_admin
 from app.schemas import DocumentList, UploadRequest, UploadResponse
+from app.services.attachments import delete_extracted
 from app.services.storage import (
     PDF_CONTENT_TYPE,
     UPLOAD_URL_TTL_SECONDS,
@@ -56,9 +57,13 @@ def remove_document(
             raise HTTPException(status_code=404, detail="Document not found")
         # Chunks first: if the file delete then fails, the document is already
         # unsearchable, and a retry finishes the job (both steps are idempotent).
+        # Personal files have no chunks now, but older uploads were indexed:
+        # the sweep cleans those up too.
         removed = delete_document_chunks(
             user["tenant_id"], str(document_id), known_count=chunk_count(key)
         )
+        if vault == "private":
+            delete_extracted(user["tenant_id"], user["user_id"], str(document_id))
         delete_document(key)
     except HTTPException:
         raise

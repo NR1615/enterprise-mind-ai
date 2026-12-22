@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Iterator
 
-from app.services import vector_store
+from app.services import attachments, vector_store
 from app.services.embeddings import embed_text
 from app.services.llm import generate, generate_stream
 from app.services.vector_store import RetrievedChunk
@@ -181,21 +181,34 @@ def prepare(
     top_k: int = 3,
     vault: str | None = None,
     document_ids: list[str] | None = None,
+    attachment_ids: list[str] | None = None,
 ):
     """Retrieve and build the Converse messages. Returns (messages or None, sources).
+
+    Two kinds of source, combined into one numbered list:
+    - passages from files attached to this chat, ranked by keywords (BM25);
+    - company documents, found by vector search.
+    Attached files come first and get most of the room: the user picked them.
 
     Kept separate from generation so the API can fail with a normal error
     status before it starts streaming.
     """
     turns = recent_history(history)
-    chunks = vector_store.search(
-        embed_text(rewrite_question(question, turns)),
+    query = rewrite_question(question, turns)
+    attached = (
+        attachments.retrieve_attached(query, tenant_id, user_id, attachment_ids, top_k=4)
+        if attachment_ids
+        else []
+    )
+    company = vector_store.search(
+        embed_text(query),
         tenant_id=tenant_id,
         user_id=user_id,
-        top_k=top_k,
+        top_k=2 if attachment_ids else top_k,
         vault=vault,
         document_ids=document_ids,
     )
+    chunks = attached + company
     logger.info("Retrieved %d chunks", len(chunks))
     if not chunks:
         return None, []
@@ -225,9 +238,16 @@ def answer_question(
     history: list[dict] | None = None,
     vault: str | None = None,
     document_ids: list[str] | None = None,
+    attachment_ids: list[str] | None = None,
 ) -> dict:
     """The whole answer at once (the non-streaming endpoint)."""
     messages, sources = prepare(
-        question, tenant_id, user_id, history or [], vault=vault, document_ids=document_ids
+        question,
+        tenant_id,
+        user_id,
+        history or [],
+        vault=vault,
+        document_ids=document_ids,
+        attachment_ids=attachment_ids,
     )
     return {"answer": "".join(stream_answer(messages)), "sources": sources}

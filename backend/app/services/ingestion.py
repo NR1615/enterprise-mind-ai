@@ -7,7 +7,7 @@ from pathlib import Path
 
 from pypdf.errors import PyPdfError
 
-from app.services import vector_store
+from app.services import attachments, vector_store
 from app.services.embeddings import embed_many
 from app.services.pdf import extract_and_chunk
 from app.services.storage import ObjectLocation, download_document, object_exists
@@ -65,6 +65,20 @@ def ingest_document(location: ObjectLocation, filename: str, uploaded_by: str) -
     if not chunks:
         raise PermanentIngestionError("No text could be extracted from the PDF")
     logger.info("Extracted %d chunks from %s", len(chunks), location.key)
+
+    if location.scope == "private":
+        # Personal files are never embedded or put in the shared index: save
+        # the text so the owner can attach the file to a chat.
+        attachments.save_extracted(location, filename, chunks)
+        if not object_exists(location.key):  # deleted while we were working
+            attachments.delete_extracted(
+                location.tenant_id, location.owner_id, location.document_id
+            )
+        return {
+            "document_id": location.document_id,
+            "chunks_indexed": len(chunks),
+            "status": "extracted",
+        }
 
     vectors = embed_many([chunk["text"] for chunk in chunks])
     records = build_records(
