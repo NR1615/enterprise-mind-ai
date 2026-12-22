@@ -38,11 +38,6 @@ export function StatusPill({ status }: { status: LibraryDocument["status"] }) {
 export default function DocumentLibrary({ documents, error, checkedAt, onRetry }: Props) {
   return (
     <section className="library" aria-label="Your documents">
-      <div className="section-label">
-        Documents
-        {documents && <span className="count">{documents.length}</span>}
-      </div>
-
       {error && (
         <p className="library-note error" role="alert">
           {error}{" "}

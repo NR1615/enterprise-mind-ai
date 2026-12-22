@@ -107,7 +107,16 @@ export async function uploadDocument(
   return upload.document_id;
 }
 
-// --- chat -----------------------------------------------------------------------
+// --- account ----------------------------------------------------------------------
+
+/** The signed-in user's email, from the ID token (display only; the API trusts the access token). */
+export async function getUserEmail(): Promise<string | null> {
+  const session = await fetchAuthSession();
+  const email = session.tokens?.idToken?.payload?.email;
+  return typeof email === "string" ? email : null;
+}
+
+// --- conversations --------------------------------------------------------------
 
 export type Source = {
   citation: string;
@@ -117,11 +126,70 @@ export type Source = {
   excerpt: string;
 };
 
-export type ChatTurn = { role: "user" | "assistant"; content: string };
+export type ConversationSummary = {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type StoredMessage = {
+  role: "user" | "assistant";
+  content: string;
+  sources: Source[];
+  created_at: string;
+};
+
+async function authorized(path: string, init: RequestInit = {}): Promise<Response> {
+  const token = await getAccessToken();
+  return fetch(`${API_URL}${path}`, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(init.body ? { "Content-Type": "application/json" } : {}),
+      ...init.headers,
+    },
+  });
+}
+
+export async function listConversations(): Promise<ConversationSummary[]> {
+  const response = await authorized("/api/conversations");
+  if (!response.ok) throw new Error(await errorDetail(response, "Could not load your chats"));
+  const data = (await response.json()) as { conversations?: unknown };
+  if (!Array.isArray(data.conversations)) throw new Error("Unexpected response from the server.");
+  return data.conversations as ConversationSummary[];
+}
+
+export async function getConversation(
+  id: string
+): Promise<ConversationSummary & { messages: StoredMessage[] }> {
+  const response = await authorized(`/api/conversations/${encodeURIComponent(id)}`);
+  if (!response.ok) throw new Error(await errorDetail(response, "Could not open this chat"));
+  return response.json();
+}
+
+export async function renameConversation(id: string, title: string): Promise<void> {
+  const response = await authorized(`/api/conversations/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ title }),
+  });
+  if (!response.ok) throw new Error(await errorDetail(response, "Could not rename the chat"));
+}
+
+export async function deleteConversation(id: string): Promise<void> {
+  const response = await authorized(`/api/conversations/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  if (!response.ok) throw new Error(await errorDetail(response, "Could not delete the chat"));
+}
+
+// --- chat -----------------------------------------------------------------------
 
 export type StreamEvent =
+  | { type: "conversation"; conversation_id: string; title: string }
   | { type: "sources"; sources: Source[] }
   | { type: "delta"; text: string }
+  | { type: "title"; title: string }
   | { type: "done" }
   | { type: "error"; message: string };
 
@@ -131,18 +199,19 @@ export type StreamEvent =
  * The browser's EventSource can't send a POST body or an Authorization
  * header, so this reads the response stream with fetch instead. Each event
  * is a `data: {json}` line followed by a blank line.
+ *
+ * Earlier turns are not sent: the server loads them from the saved
+ * conversation. Aborting `signal` is the Stop button.
  */
 export async function streamChat(
   message: string,
-  history: ChatTurn[],
+  conversationId: string | null,
   signal: AbortSignal,
   onEvent: (event: StreamEvent) => void
 ): Promise<void> {
-  const token = await getAccessToken();
-  const response = await fetch(`${API_URL}/rag/chat/stream`, {
+  const response = await authorized("/rag/chat/stream", {
     method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ message, history }),
+    body: JSON.stringify({ message, conversation_id: conversationId }),
     signal,
   });
   if (!response.ok || !response.body) {

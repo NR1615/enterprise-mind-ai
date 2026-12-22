@@ -1,17 +1,10 @@
-
 import { useEffect, useState } from "react";
 import "./App.css";
-import Chatbot from "./Chatbot";
-import DocumentLibrary from "./DocumentLibrary";
-import DocumentUpload from "./DocumentUpload";
-import { API_URL, getAccessToken } from "./api";
-import { useDocuments } from "./useDocuments";
-import {
-  getCurrentUser,
-  signInWithRedirect,
-  signOut,
-} from "aws-amplify/auth";
+import { API_URL, getAccessToken, getUserEmail } from "./api";
+import { getCurrentUser, signInWithRedirect, signOut } from "aws-amplify/auth";
 import { Hub } from "aws-amplify/utils";
+import { ToastProvider } from "./toasts";
+import Workspace from "./Workspace";
 
 type Profile = {
   user_id: string;
@@ -20,17 +13,13 @@ type Profile = {
   tenant_id: string | null;
 };
 
+/** Sign-in and session state. Everything after sign-in lives in Workspace. */
 export default function App() {
-  const [profile, setProfile] =
-    useState<Profile | null>(null);
-
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [email, setEmail] = useState<string | null>(null);
   const [authenticated, setAuthenticated] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [uploadOpen, setUploadOpen] = useState(false);
-  // Changing the key makes React mount a fresh Chatbot, which clears the conversation.
-  const [chatKey, setChatKey] = useState(0);
-  // Bumped after an upload so the document library reloads straight away.
 
   async function loadProfile() {
     try {
@@ -41,27 +30,17 @@ export default function App() {
       setAuthenticated(true);
 
       const token = await getAccessToken();
-
-      const response = await fetch(
-        `${API_URL}/auth/me`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
-
+      const response = await fetch(`${API_URL}/auth/me`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
       if (!response.ok) {
-        throw new Error(
-          `API authentication failed: ${response.status}`
-        );
+        throw new Error(`API authentication failed: ${response.status}`);
       }
 
-      const data: Profile = await response.json();
-      setProfile(data);
+      setProfile((await response.json()) as Profile);
+      setEmail(await getUserEmail());
     } catch (err) {
       setProfile(null);
-
       if (err instanceof Error && err.name === "UserUnAuthenticatedException") {
         setAuthenticated(false);
       } else if (err instanceof Error) {
@@ -73,30 +52,19 @@ export default function App() {
   }
 
   useEffect(() => {
-    const unsubscribe = Hub.listen(
-      "auth",
-      ({ payload }) => {
-        if (payload.event === "signInWithRedirect") {
-          void loadProfile();
-        }
-
-        if (
-          payload.event ===
-          "signInWithRedirect_failure"
-        ) {
-          setLoading(false);
-          setError("Cognito sign-in failed.");
-        }
-
-        if (payload.event === "signedOut") {
-          setProfile(null);
-          setAuthenticated(false);
-        }
+    const unsubscribe = Hub.listen("auth", ({ payload }) => {
+      if (payload.event === "signInWithRedirect") void loadProfile();
+      if (payload.event === "signInWithRedirect_failure") {
+        setLoading(false);
+        setError("Cognito sign-in failed.");
       }
-    );
+      if (payload.event === "signedOut") {
+        setProfile(null);
+        setAuthenticated(false);
+      }
+    });
 
     void loadProfile();
-
     return unsubscribe;
   }, []);
 
@@ -105,16 +73,11 @@ export default function App() {
       setError("");
       await signInWithRedirect();
     } catch (err) {
-      if (
-        err instanceof Error &&
-        err.name === "UserAlreadyAuthenticatedException"
-      ) {
+      if (err instanceof Error && err.name === "UserAlreadyAuthenticatedException") {
         await loadProfile();
         return;
       }
-
-      const detail =
-        err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
       setError(`Unable to start Cognito login. ${detail}`);
     }
   }
@@ -129,134 +92,86 @@ export default function App() {
     }
   }
 
-  const library = useDocuments(Boolean(profile?.tenant_id));
+  const isAdmin = profile?.groups.some((group) => group.toLowerCase() === "admins") ?? false;
 
-  const isAdmin =
-    profile?.groups.some(
-      (group) => group.toLowerCase() === "admins"
-    ) ?? false;
+  if (loading) {
+    return (
+      <div className="splash" aria-busy="true">
+        <span className="brand-mark large" aria-hidden="true">
+          E
+        </span>
+        <span className="splash-text">Checking your session…</span>
+      </div>
+    );
+  }
+
+  if (profile?.tenant_id) {
+    return (
+      <ToastProvider>
+        <Workspace tenantId={profile.tenant_id} isAdmin={isAdmin} email={email} onSignOut={handleLogout} />
+      </ToastProvider>
+    );
+  }
 
   return (
-    <main className="app-shell">
-      <div className="workspace-shell">
-        <aside className="sidebar" aria-label="Application sidebar">
-          <div className="brand-row">
-            <div className="brand-mark">E</div>
-            <div className="brand-text">
-              <span className="brand-name">EnterpriseMind</span>
-              {profile?.tenant_id && (
-                <span className="brand-workspace">Workspace: {profile.tenant_id}</span>
-              )}
-            </div>
-          </div>
+    <div className="landing">
+      <div className="landing-card">
+        <span className="brand-mark large" aria-hidden="true">
+          E
+        </span>
 
-          {profile?.tenant_id && (
-            <DocumentLibrary
-              documents={library.documents}
-              error={library.error}
-              checkedAt={library.checkedAt}
-              onRetry={() => void library.reload()}
-            />
-          )}
-        </aside>
+        {profile ? (
+          <>
+            <h1>No company yet</h1>
+            <p>
+              Your account isn't assigned to a company, so there are no documents to search. Ask your
+              administrator to add you.
+            </p>
+            <button className="secondary-button" onClick={handleLogout}>
+              Sign out
+            </button>
+          </>
+        ) : authenticated ? (
+          <>
+            <h1>Couldn't load your profile</h1>
+            <p>You're signed in, but the API didn't respond as expected.</p>
+            <div className="landing-actions">
+              <button className="primary-button" onClick={() => void loadProfile()}>
+                Try again
+              </button>
+              <button className="secondary-button" onClick={handleLogout}>
+                Sign out
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <h1>EnterpriseMind</h1>
+            <p>Answers from your company's documents, with a source for every claim.</p>
+            <button className="primary-button" onClick={handleLogin}>
+              Sign in
+            </button>
+            <ul className="landing-points">
+              <li>
+                <strong>Private by design.</strong> You only ever search your company's documents and
+                your own.
+              </li>
+              <li>
+                <strong>Cited answers.</strong> Open any citation to read the exact passage.
+              </li>
+              <li>
+                <strong>Drop in a PDF.</strong> It's searchable seconds later.
+              </li>
+            </ul>
+          </>
+        )}
 
-        <section className="chat-panel">
-          <header className="topbar">
-            <div className="topbar-left">
-              <h1>Chat</h1>
-            </div>
-
-            {profile && (
-              <div className="topbar-actions">
-                {profile.tenant_id && (
-                  <button
-                    className="secondary"
-                    type="button"
-                    onClick={() => setUploadOpen(true)}
-                  >
-                    Upload
-                  </button>
-                )}
-                <button
-                  className="secondary"
-                  type="button"
-                  onClick={() => setChatKey((key) => key + 1)}
-                >
-                  New chat
-                </button>
-                <button className="logout-button" onClick={handleLogout}>
-                  Sign out
-                </button>
-              </div>
-            )}
-          </header>
-
-          {uploadOpen && profile?.tenant_id && (
-            <div
-              className="upload-modal-backdrop"
-              onClick={() => setUploadOpen(false)}
-            >
-              <div
-                className="upload-modal"
-                onClick={(event) => event.stopPropagation()}
-              >
-                <div className="upload-modal-header">
-                  <h3>Upload document</h3>
-                  <button
-                    className="secondary small"
-                    type="button"
-                    onClick={() => setUploadOpen(false)}
-                  >
-                    Close
-                  </button>
-                </div>
-                <DocumentUpload
-                  isAdmin={isAdmin}
-                  onUploaded={() => {
-                    setUploadOpen(false);
-                    void library.reload();
-                  }}
-                />
-              </div>
-            </div>
-          )}
-
-          {loading ? (
-            <div className="state-card">
-              <p>Checking your login session...</p>
-            </div>
-          ) : profile && !profile.tenant_id ? (
-            <div className="state-card">
-              <p>
-                Your account isn't assigned to a company yet, so there are no
-                documents to search. Ask your administrator to add you.
-              </p>
-            </div>
-          ) : profile ? (
-            <Chatbot key={chatKey} />
-          ) : authenticated ? (
-            <div className="state-card">
-              <p>Signed in, but unable to load your profile.</p>
-              <div className="inline-actions">
-                <button onClick={() => void loadProfile()}>
-                  Retry profile
-                </button>
-                <button className="secondary" onClick={handleLogout}>
-                  Sign out
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="state-card login-card">
-              <h2>Welcome back</h2>
-              <p>Sign in to search company knowledge and ask questions.</p>
-              <button onClick={handleLogin}>Sign in with Cognito</button>
-            </div>
-          )}
-
-          {error && <p className="error-banner">{error}</p>}
-        </section>
+        {error && (
+          <p className="landing-error" role="alert">
+            {error}
+          </p>
+        )}
       </div>
-    </main>
+    </div>
   );
 }
