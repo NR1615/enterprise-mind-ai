@@ -51,6 +51,14 @@ def start_turn(request: ChatRequest, user: dict) -> tuple[dict, bool, list[dict]
     return conversation, is_new, history
 
 
+def narrowing(request: ChatRequest) -> dict:
+    """The vault or documents picked in the composer, as search arguments."""
+    return {
+        "vault": request.vault,
+        "document_ids": [str(doc_id) for doc_id in request.document_ids] or None,
+    }
+
+
 def save_answer(user: dict, conversation_id: str, answer: str, sources: list[dict]) -> None:
     if not answer:
         return
@@ -85,6 +93,7 @@ def rag_chat(request: ChatRequest, user: dict = Depends(get_tenant_user)) -> dic
             tenant_id=user["tenant_id"],
             user_id=user["user_id"],
             history=history,
+            **narrowing(request),
         )
     except HTTPException:
         raise
@@ -118,6 +127,7 @@ def rag_chat_stream(request: ChatRequest, user: dict = Depends(get_tenant_user))
             tenant_id=user["tenant_id"],
             user_id=user["user_id"],
             history=history,
+            **narrowing(request),
         )
     except HTTPException:
         raise

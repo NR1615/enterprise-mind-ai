@@ -163,6 +163,27 @@ def test_unusable_pdfs_are_permanent_failures(monkeypatch, tmp_path, chunks, err
         ingestion.ingest_document(parse_object_key(COMPANY_KEY), "a.pdf", "carol")
 
 
+def test_a_file_deleted_during_ingestion_leaves_no_chunks(monkeypatch):
+    monkeypatch.setattr(ingestion, "download_document", lambda key, dest: dest)
+    monkeypatch.setattr(
+        ingestion,
+        "extract_and_chunk",
+        lambda path: [{"text": "a", "page": 1}, {"text": "b", "page": 1}],
+    )
+    monkeypatch.setattr(ingestion, "embed_many", lambda texts: [[0.0]] * len(texts))
+    monkeypatch.setattr(vector_store, "bulk_index", lambda records: len(records))
+    monkeypatch.setattr(ingestion, "object_exists", lambda key: False)  # the user deleted it
+    removed = []
+    monkeypatch.setattr(
+        vector_store, "delete_chunks_by_id", lambda doc_id, count: removed.append((doc_id, count))
+    )
+
+    result = ingestion.ingest_document(parse_object_key(COMPANY_KEY), "a.pdf", "carol")
+
+    assert removed == [(DOC_ID, 2)]
+    assert result["status"] == "deleted" and result["chunks_indexed"] == 0
+
+
 # --- what happens to the SQS message -------------------------------------------
 
 

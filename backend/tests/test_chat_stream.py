@@ -27,8 +27,8 @@ def events(response) -> list[dict]:
 def fake_rag(monkeypatch, answer=("Hel", "lo [1].")):
     seen = {}
 
-    def fake_prepare(question, tenant_id, user_id, history):
-        seen.update(tenant_id=tenant_id, user_id=user_id, history=history)
+    def fake_prepare(question, tenant_id, user_id, history, **narrowing):
+        seen.update(tenant_id=tenant_id, user_id=user_id, history=history, **narrowing)
         return ["messages"], SOURCES
 
     monkeypatch.setattr(rag, "prepare", fake_prepare)
@@ -155,3 +155,36 @@ def test_a_failure_mid_stream_saves_what_was_shown(client, as_user, chat_store, 
     assert "secret" not in response.text
     saved = conversations.list_messages(*ALICE, sent[0]["conversation_id"])
     assert saved[-1]["content"] == "Partial"
+
+
+def test_the_picked_vault_and_documents_reach_the_search(client, as_user, chat_store, monkeypatch):
+    seen = fake_rag(monkeypatch)
+    doc_id = str(uuid.uuid4())
+
+    client.post(
+        "/rag/chat/stream",
+        json={"message": "hi", "vault": "company", "document_ids": [doc_id]},
+    )
+
+    assert seen["vault"] == "company"
+    assert seen["document_ids"] == [doc_id]
+
+
+def test_no_pick_means_search_everything_allowed(client, as_user, chat_store, monkeypatch):
+    seen = fake_rag(monkeypatch)
+
+    client.post("/rag/chat/stream", json={"message": "hi"})
+
+    assert seen["vault"] is None and seen["document_ids"] is None
+
+
+def test_unknown_vaults_and_bad_document_ids_are_rejected(client, as_user, chat_store):
+    assert (
+        client.post("/rag/chat/stream", json={"message": "hi", "vault": "all"}).status_code == 422
+    )
+    assert (
+        client.post(
+            "/rag/chat/stream", json={"message": "hi", "document_ids": ["../x"]}
+        ).status_code
+        == 422
+    )

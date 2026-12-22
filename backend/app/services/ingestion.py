@@ -10,7 +10,7 @@ from pypdf.errors import PyPdfError
 from app.services import vector_store
 from app.services.embeddings import embed_many
 from app.services.pdf import extract_and_chunk
-from app.services.storage import ObjectLocation, download_document
+from app.services.storage import ObjectLocation, download_document, object_exists
 
 logger = logging.getLogger(__name__)
 
@@ -72,5 +72,12 @@ def ingest_document(location: ObjectLocation, filename: str, uploaded_by: str) -
     )
     indexed = vector_store.bulk_index(records)
     logger.info("Indexed %d chunks", indexed)
+
+    # If the user deleted the file while it was being processed, the delete
+    # found no chunks yet. Remove what was just written, so nothing is left behind.
+    if not object_exists(location.key):
+        vector_store.delete_chunks_by_id(location.document_id, len(records))
+        logger.info("File was deleted during ingestion; removed its chunks again")
+        return {"document_id": location.document_id, "chunks_indexed": 0, "status": "deleted"}
 
     return {"document_id": location.document_id, "chunks_indexed": indexed, "status": "indexed"}

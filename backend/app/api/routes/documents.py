@@ -1,8 +1,9 @@
 import logging
 from pathlib import PurePath
-from uuid import uuid4
+from typing import Literal
+from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 
 from app.core.security import get_tenant_user, is_admin
 from app.schemas import DocumentList, UploadRequest, UploadResponse
@@ -10,9 +11,13 @@ from app.services.storage import (
     PDF_CONTENT_TYPE,
     UPLOAD_URL_TTL_SECONDS,
     build_object_key,
+    chunk_count,
     create_presigned_upload,
+    delete_document,
     list_documents,
+    object_exists,
 )
+from app.services.vector_store import delete_document_chunks
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +33,41 @@ def get_documents(user: dict = Depends(get_tenant_user)) -> dict:
         logger.exception("Failed to list documents")
         raise HTTPException(status_code=502, detail="Unable to list documents") from exc
     return {"documents": documents}
+
+
+@router.delete("/{vault}/{document_id}", status_code=204)
+def remove_document(
+    vault: Literal["private", "company"],
+    document_id: UUID,
+    user: dict = Depends(get_tenant_user),
+) -> Response:
+    """Delete a document from a vault: its search chunks first, then the file.
+
+    Anyone may empty their own vault; only admins may remove company documents.
+    The key is built from the token like an upload's, so a private delete can
+    only ever reach the caller's own folder.
+    """
+    if vault == "company" and not is_admin(user):
+        raise HTTPException(status_code=403, detail="Only admins can remove company documents")
+
+    key = build_object_key(vault, user["tenant_id"], user["user_id"], str(document_id))
+    try:
+        if not object_exists(key):
+            raise HTTPException(status_code=404, detail="Document not found")
+        # Chunks first: if the file delete then fails, the document is already
+        # unsearchable, and a retry finishes the job (both steps are idempotent).
+        removed = delete_document_chunks(
+            user["tenant_id"], str(document_id), known_count=chunk_count(key)
+        )
+        delete_document(key)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Failed to delete document")
+        raise HTTPException(status_code=502, detail="Unable to delete the document") from exc
+
+    logger.info("Deleted document %s (%s, %d chunks)", document_id, vault, removed)
+    return Response(status_code=204)
 
 
 @router.post("/upload-url", response_model=UploadResponse)

@@ -173,3 +173,119 @@ def test_listing_errors_are_hidden(client, as_user, monkeypatch):
 
     assert response.status_code == 502
     assert "secret" not in response.text
+
+
+# --- deleting ---------------------------------------------------------------------
+
+
+@pytest.fixture
+def deletions(monkeypatch):
+    """Record what a delete touches, with every document present by default."""
+    record = {"chunks": [], "files": [], "present": True}
+    monkeypatch.setattr(documents_route, "object_exists", lambda key: record["present"])
+    monkeypatch.setattr(documents_route, "chunk_count", lambda key: 39)
+    monkeypatch.setattr(
+        documents_route,
+        "delete_document_chunks",
+        lambda tenant_id, document_id, known_count: (
+            record["chunks"].append((tenant_id, document_id, known_count)) or known_count
+        ),
+    )
+    monkeypatch.setattr(
+        documents_route, "delete_document", lambda key: record["files"].append(key) or True
+    )
+    return record
+
+
+def test_a_user_deletes_from_their_own_vault(client, as_user, deletions):
+    response = client.delete(f"/api/documents/private/{DOC_A}")
+
+    assert response.status_code == 204
+    assert deletions["chunks"] == [("acme", DOC_A, 39)]  # deleted by ID, count from the tag
+    assert deletions["files"] == [f"private/acme/user-123/{DOC_A}.pdf"]  # only their own folder
+
+
+def test_only_admins_delete_company_documents(client, as_user, deletions):
+    assert client.delete(f"/api/documents/company/{DOC_A}").status_code == 403
+    assert deletions["chunks"] == [] and deletions["files"] == []
+
+    as_user["groups"] = ["admins"]
+    assert client.delete(f"/api/documents/company/{DOC_A}").status_code == 204
+    assert deletions["files"] == [f"company/acme/{DOC_A}.pdf"]
+
+
+def test_deleting_a_missing_document_is_a_404(client, as_user, deletions):
+    deletions["present"] = False
+
+    assert client.delete(f"/api/documents/private/{DOC_A}").status_code == 404
+    assert deletions["chunks"] == []
+
+
+def test_malformed_vaults_and_ids_are_rejected(client, as_user, deletions):
+    assert client.delete(f"/api/documents/shared/{DOC_A}").status_code == 422
+    assert client.delete("/api/documents/private/..%2F..%2Fsecret").status_code in {404, 422}
+    assert deletions["files"] == []
+
+
+class ChunkIndex:
+    """Enough of OpenSearch for delete_document_chunks: search by IDs, then bulk delete."""
+
+    def __init__(self, ids):
+        self.ids = list(ids)
+        self.searches = []
+
+    def search(self, index, body):
+        self.searches.append(body["query"])
+        return {"hits": {"hits": [{"_id": i} for i in self.ids[: body["size"]]]}}
+
+
+def test_chunk_deletion_filters_by_tenant_and_repeats_until_empty(monkeypatch):
+    from app.services import vector_store
+
+    fake = ChunkIndex([f"{DOC_A}_{i}" for i in range(3)])
+    monkeypatch.setattr(vector_store, "get_client", lambda: fake)
+
+    def fake_bulk(client, actions, raise_on_error):
+        gone = [a["_id"] for a in actions]
+        fake.ids = [i for i in fake.ids if i not in gone]
+        return len(gone), []
+
+    monkeypatch.setattr(vector_store.helpers, "bulk", fake_bulk)
+
+    assert vector_store.delete_document_chunks("acme", DOC_A) == 3
+    assert fake.ids == []
+    filters = fake.searches[0]["bool"]["filter"]
+    assert {"term": {"tenant_id": "acme"}} in filters
+    assert {"term": {"document_id": DOC_A}} in filters
+
+
+def test_chunks_are_deleted_by_id_even_before_search_can_see_them(monkeypatch):
+    # Serverless: freshly written chunks aren't searchable for a few seconds.
+    from app.services import vector_store
+
+    fake = ChunkIndex([])  # the search sees nothing yet
+    monkeypatch.setattr(vector_store, "get_client", lambda: fake)
+    deleted_ids = []
+
+    def fake_bulk(client, actions, raise_on_error):
+        deleted_ids.extend(a["_id"] for a in actions)
+        return len(actions), []
+
+    monkeypatch.setattr(vector_store.helpers, "bulk", fake_bulk)
+
+    assert vector_store.delete_document_chunks("acme", DOC_A, known_count=3) == 3
+    assert deleted_ids == [f"{DOC_A}_0", f"{DOC_A}_1", f"{DOC_A}_2"]
+
+
+def test_the_chunk_count_is_read_from_the_status_tag(monkeypatch):
+    class TaggedS3:
+        def __init__(self, detail):
+            self.detail = detail
+
+        def get_object_tagging(self, Bucket, Key):  # noqa: N803
+            return {"TagSet": [{"Key": "ingestion-detail", "Value": self.detail}]}
+
+    monkeypatch.setattr(storage, "s3", lambda: TaggedS3("39 chunks"))
+    assert storage.chunk_count("k") == 39
+    monkeypatch.setattr(storage, "s3", lambda: TaggedS3("No text could be extracted"))
+    assert storage.chunk_count("k") is None

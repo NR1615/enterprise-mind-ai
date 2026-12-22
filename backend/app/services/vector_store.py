@@ -148,7 +148,45 @@ def access_filter(tenant_id: str, user_id: str) -> dict:
     }
 
 
-def knn_query(vector: list[float], tenant_id: str, user_id: str, top_k: int) -> dict:
+VAULTS = {"private", "company"}
+MAX_PICKED_DOCUMENTS = 10
+
+
+def search_filter(
+    tenant_id: str,
+    user_id: str,
+    vault: str | None = None,
+    document_ids: list[str] | None = None,
+) -> dict:
+    """The access filter, optionally narrowed to one vault or a few documents.
+
+    The user's choices are added *next to* the access filter, never in place of
+    it: they can only make the search smaller. Picking another company's
+    document ID therefore finds nothing, because the access filter still applies.
+    """
+    access = access_filter(tenant_id, user_id)
+    narrowing = []
+    if vault is not None:
+        if vault not in VAULTS:
+            raise ValueError(f"Unknown vault: {vault}")
+        narrowing.append({"term": {"scope": vault}})
+    if document_ids:
+        if len(document_ids) > MAX_PICKED_DOCUMENTS:
+            raise ValueError("Too many documents picked")
+        narrowing.append({"terms": {"document_id": list(document_ids)}})
+    if not narrowing:
+        return access
+    return {"bool": {"filter": [access, *narrowing]}}
+
+
+def knn_query(
+    vector: list[float],
+    tenant_id: str,
+    user_id: str,
+    top_k: int,
+    vault: str | None = None,
+    document_ids: list[str] | None = None,
+) -> dict:
     """A kNN search that filters *during* the search, not after it.
 
     With the filter inside the knn clause, the faiss engine only considers
@@ -165,7 +203,7 @@ def knn_query(vector: list[float], tenant_id: str, user_id: str, top_k: int) -> 
                 "embedding": {
                     "vector": vector,
                     "k": top_k,
-                    "filter": access_filter(tenant_id, user_id),
+                    "filter": search_filter(tenant_id, user_id, vault, document_ids),
                 }
             }
         },
@@ -173,11 +211,16 @@ def knn_query(vector: list[float], tenant_id: str, user_id: str, top_k: int) -> 
 
 
 def search(
-    vector: list[float], tenant_id: str, user_id: str, top_k: int = 3
+    vector: list[float],
+    tenant_id: str,
+    user_id: str,
+    top_k: int = 3,
+    vault: str | None = None,
+    document_ids: list[str] | None = None,
 ) -> list[RetrievedChunk]:
     response = get_client().search(
         index=get_settings().opensearch_index,
-        body=knn_query(vector, tenant_id, user_id, top_k),
+        body=knn_query(vector, tenant_id, user_id, top_k, vault, document_ids),
     )
 
     return [
@@ -190,3 +233,54 @@ def search(
         )
         for hit in response["hits"]["hits"]
     ]
+
+
+def delete_chunks_by_id(document_id: str, count: int) -> int:
+    """Delete chunks {document_id}_0 … _{count-1}. Works the moment they're written."""
+    index = get_settings().opensearch_index
+    actions = [
+        {"_op_type": "delete", "_index": index, "_id": f"{document_id}_{i}"} for i in range(count)
+    ]
+    ok, _ = helpers.bulk(get_client(), actions, raise_on_error=False)  # missing IDs are fine
+    return ok
+
+
+def delete_document_chunks(tenant_id: str, document_id: str, known_count: int | None = None) -> int:
+    """Remove every chunk of one document. Returns how many were deleted.
+
+    Serverless collections make new writes searchable only after a few
+    seconds, so a search can miss chunks that were just indexed. Chunk IDs are
+    predictable ({document_id}_{n}) and the worker records the count, so delete
+    by ID first: that works immediately. Then sweep with a search, for chunks
+    the count didn't cover. Serverless has no delete-by-query, hence the loop;
+    repeating it is also what makes a retry after a failure safe.
+    """
+    if not tenant_id or not document_id:
+        raise ValueError("tenant_id and document_id are required")
+    deleted = delete_chunks_by_id(document_id, known_count) if known_count else 0
+    client = get_client()
+    index = get_settings().opensearch_index
+    while True:
+        hits = client.search(
+            index=index,
+            body={
+                "size": 500,
+                "_source": False,
+                "query": {
+                    "bool": {
+                        "filter": [
+                            {"term": {"tenant_id": tenant_id}},
+                            {"term": {"document_id": document_id}},
+                        ]
+                    }
+                },
+            },
+        )["hits"]["hits"]
+        if not hits:
+            return deleted
+        actions = [{"_op_type": "delete", "_index": index, "_id": hit["_id"]} for hit in hits]
+        # A chunk already gone (404) is fine: someone else's retry got there first.
+        ok, _ = helpers.bulk(client, actions, raise_on_error=False)
+        if ok == 0:
+            return deleted  # nothing could be deleted: stop rather than loop forever
+        deleted += ok

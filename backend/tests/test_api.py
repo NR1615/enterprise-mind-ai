@@ -22,7 +22,7 @@ def test_rag_chat_returns_answer_and_sources(client, as_user, chat_store, monkey
     monkeypatch.setattr(
         rag,
         "answer_question",
-        lambda question, tenant_id, user_id, history: {
+        lambda question, tenant_id, user_id, history, **kwargs: {
             "answer": "Yes [1].",
             "sources": [
                 {
@@ -139,7 +139,7 @@ def test_rag_chat_uses_the_token_tenant_and_ignores_one_in_the_body(
 ):
     seen = {}
 
-    def fake_answer(question, tenant_id, user_id, history):
+    def fake_answer(question, tenant_id, user_id, history, **kwargs):
         seen.update(tenant_id=tenant_id, user_id=user_id)
         return {"answer": "ok", "sources": []}
 

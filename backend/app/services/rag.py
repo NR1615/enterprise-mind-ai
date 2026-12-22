@@ -173,7 +173,15 @@ def make_title(question: str) -> str:
     return title[:80] or fallback_title(question)
 
 
-def prepare(question: str, tenant_id: str, user_id: str, history: list[dict], top_k: int = 3):
+def prepare(
+    question: str,
+    tenant_id: str,
+    user_id: str,
+    history: list[dict],
+    top_k: int = 3,
+    vault: str | None = None,
+    document_ids: list[str] | None = None,
+):
     """Retrieve and build the Converse messages. Returns (messages or None, sources).
 
     Kept separate from generation so the API can fail with a normal error
@@ -185,6 +193,8 @@ def prepare(question: str, tenant_id: str, user_id: str, history: list[dict], to
         tenant_id=tenant_id,
         user_id=user_id,
         top_k=top_k,
+        vault=vault,
+        document_ids=document_ids,
     )
     logger.info("Retrieved %d chunks", len(chunks))
     if not chunks:
@@ -209,8 +219,15 @@ def stream_answer(messages: list[dict] | None) -> Iterator[str]:
 
 
 def answer_question(
-    question: str, tenant_id: str, user_id: str, history: list[dict] | None = None
+    question: str,
+    tenant_id: str,
+    user_id: str,
+    history: list[dict] | None = None,
+    vault: str | None = None,
+    document_ids: list[str] | None = None,
 ) -> dict:
     """The whole answer at once (the non-streaming endpoint)."""
-    messages, sources = prepare(question, tenant_id, user_id, history or [])
+    messages, sources = prepare(
+        question, tenant_id, user_id, history or [], vault=vault, document_ids=document_ids
+    )
     return {"answer": "".join(stream_answer(messages)), "sources": sources}

@@ -140,6 +140,42 @@ def set_ingestion_status(object_key: str, status: str, detail: str) -> None:
     )
 
 
+def delete_document(object_key: str) -> bool:
+    """Delete one uploaded file. Returns False if it wasn't there.
+
+    The bucket keeps versions, so this adds a delete marker: the file vanishes
+    for the app at once, and the old version is removed by the bucket's
+    lifecycle rule for noncurrent versions (or can be restored before then).
+    """
+    bucket = get_settings().s3_bucket
+    try:
+        s3().head_object(Bucket=bucket, Key=object_key)
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") in {"404", "NoSuchKey", "NotFound"}:
+            return False
+        raise
+    s3().delete_object(Bucket=bucket, Key=object_key)
+    return True
+
+
+def chunk_count(object_key: str) -> int | None:
+    """How many chunks the worker indexed for this file, from its status tag, if known."""
+    tag_set = s3().get_object_tagging(Bucket=get_settings().s3_bucket, Key=object_key)["TagSet"]
+    detail = {tag["Key"]: tag["Value"] for tag in tag_set}.get(DETAIL_TAG, "")
+    match = re.fullmatch(r"(\d+) chunks", detail)
+    return int(match.group(1)) if match else None
+
+
+def object_exists(object_key: str) -> bool:
+    try:
+        s3().head_object(Bucket=get_settings().s3_bucket, Key=object_key)
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") in {"404", "NoSuchKey", "NotFound"}:
+            return False
+        raise
+    return True
+
+
 def document_prefixes(tenant_id: str, user_id: str) -> list[str]:
     """The only two folders a user may list: their company's and their own private one.
 

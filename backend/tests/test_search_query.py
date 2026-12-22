@@ -15,6 +15,9 @@ def matches(query: dict, doc: dict) -> bool:
     if "term" in query:
         ((field, value),) = query["term"].items()
         return doc.get(field) == value
+    if "terms" in query:
+        ((field, values),) = query["terms"].items()
+        return doc.get(field) in values
     clause = query["bool"]
     if not all(matches(q, doc) for q in clause.get("filter", [])):
         return False
@@ -24,12 +27,37 @@ def matches(query: dict, doc: dict) -> bool:
 
 
 CHUNKS = {
-    "acme shared doc": {"tenant_id": "acme", "scope": "company", "owner_id": "carol"},
-    "alice's private doc": {"tenant_id": "acme", "scope": "private", "owner_id": "alice"},
-    "bob's private doc": {"tenant_id": "acme", "scope": "private", "owner_id": "bob"},
-    "globex shared doc": {"tenant_id": "globex", "scope": "company", "owner_id": "dave"},
+    "acme shared doc": {
+        "tenant_id": "acme",
+        "scope": "company",
+        "owner_id": "carol",
+        "document_id": "d-acme",
+    },
+    "alice's private doc": {
+        "tenant_id": "acme",
+        "scope": "private",
+        "owner_id": "alice",
+        "document_id": "d-alice",
+    },
+    "bob's private doc": {
+        "tenant_id": "acme",
+        "scope": "private",
+        "owner_id": "bob",
+        "document_id": "d-bob",
+    },
+    "globex shared doc": {
+        "tenant_id": "globex",
+        "scope": "company",
+        "owner_id": "dave",
+        "document_id": "d-globex",
+    },
     # Same user ID in another tenant: owner alone must never be enough.
-    "alice at globex": {"tenant_id": "globex", "scope": "private", "owner_id": "alice"},
+    "alice at globex": {
+        "tenant_id": "globex",
+        "scope": "private",
+        "owner_id": "alice",
+        "document_id": "d-alice-gx",
+    },
 }
 
 
@@ -82,3 +110,44 @@ def test_search_returns_filenames_as_the_citation_source(monkeypatch):
 
     assert chunk.source == "Q3 report.pdf" and chunk.page == 4
     assert sent["body"]["query"]["knn"]["embedding"]["filter"] == access_filter("acme", "alice")
+
+
+# --- narrowing to a vault or documents ---------------------------------------------
+
+
+def visible_with(tenant_id, user_id, vault=None, document_ids=None) -> set[str]:
+    f = vector_store.search_filter(tenant_id, user_id, vault, document_ids)
+    return {name for name, doc in CHUNKS.items() if matches(f, doc)}
+
+
+def test_no_narrowing_is_exactly_the_access_filter():
+    assert vector_store.search_filter("acme", "alice") == access_filter("acme", "alice")
+
+
+def test_picking_a_vault_shows_only_that_vault():
+    assert visible_with("acme", "alice", vault="private") == {"alice's private doc"}
+    assert visible_with("acme", "alice", vault="company") == {"acme shared doc"}
+
+
+def test_picking_documents_shows_only_those():
+    assert visible_with("acme", "alice", document_ids=["d-acme"]) == {"acme shared doc"}
+
+
+@pytest.mark.parametrize(
+    "document_ids",
+    [["d-bob"], ["d-globex"], ["d-alice-gx"], ["d-bob", "d-globex", "d-alice-gx"]],
+)
+def test_picking_someone_elses_document_finds_nothing(document_ids):
+    # The attack: send another user's or company's document ID in the request.
+    assert visible_with("acme", "alice", document_ids=document_ids) == set()
+
+
+def test_picking_the_private_vault_never_shows_another_users_private_docs():
+    assert "bob's private doc" not in visible_with("acme", "alice", vault="private")
+
+
+def test_narrowing_rejects_unknown_vaults_and_too_many_documents():
+    with pytest.raises(ValueError):
+        vector_store.search_filter("acme", "alice", vault="everything")
+    with pytest.raises(ValueError):
+        vector_store.search_filter("acme", "alice", document_ids=[f"d{i}" for i in range(11)])

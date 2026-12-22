@@ -14,6 +14,10 @@ class ChatRequest(BaseModel):
     # Omit to start a new conversation. Earlier turns are loaded from the
     # server's copy, never taken from the browser.
     conversation_id: UUID | None = None
+    # Optional narrowing, chosen in the composer: one vault, or a few documents.
+    # It can only shrink what the token already allows.
+    vault: Literal["private", "company"] | None = None
+    document_ids: list[UUID] = Field(default_factory=list, max_length=10)
 
 
 class Source(BaseModel):
