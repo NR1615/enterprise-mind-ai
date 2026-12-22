@@ -1,24 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
-import { API_URL, getAccessToken } from "./api";
-
-type DocumentStatus = "processing" | "ready" | "failed";
-
-type LibraryDocument = {
-  document_id: string;
-  filename: string;
-  scope: "private" | "company";
-  size_bytes: number;
-  uploaded_at: string;
-  status: DocumentStatus;
-  detail: string | null;
-};
+import type { LibraryDocument } from "./api";
 
 type Props = {
-  // Bumped by the parent after an upload, so the list reloads at once.
-  refreshKey: number;
+  documents: LibraryDocument[] | null;
+  error: string;
+  checkedAt: number;
+  onRetry: () => void;
 };
 
-const POLL_MS = 3000;
 // A file still processing after this long probably needs attention:
 // the worker may not be running, or the message went to the dead-letter queue.
 const SLOW_AFTER_MS = 5 * 60 * 1000;
@@ -36,71 +24,29 @@ function formatAge(iso: string, now: number): string {
   return new Date(iso).toLocaleDateString();
 }
 
-function StatusPill({ doc }: { doc: LibraryDocument }) {
-  if (doc.status === "ready") {
-    return <span className="status-pill ready">Ready</span>;
-  }
-  if (doc.status === "failed") {
-    return <span className="status-pill failed">Failed</span>;
-  }
+export function StatusPill({ status }: { status: LibraryDocument["status"] }) {
+  if (status === "ready") return <span className="pill ready">Ready</span>;
+  if (status === "failed") return <span className="pill failed">Failed</span>;
   return (
-    <span className="status-pill processing">
+    <span className="pill processing">
       <span className="spinner" aria-hidden="true" />
       Processing
     </span>
   );
 }
 
-export default function DocumentLibrary({ refreshKey }: Props) {
-  const [documents, setDocuments] = useState<LibraryDocument[] | null>(null);
-  const [error, setError] = useState("");
-  // When the list was last fetched: ages and the "slow" hint are measured from
-  // here, so rendering stays pure and every row uses the same clock.
-  const [checkedAt, setCheckedAt] = useState(0);
-
-  const load = useCallback(async () => {
-    try {
-      const token = await getAccessToken();
-      const response = await fetch(`${API_URL}/api/documents`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!response.ok) throw new Error(`Could not load documents (${response.status})`);
-
-      const data: unknown = await response.json();
-      const list = (data as { documents?: unknown })?.documents;
-      if (!Array.isArray(list)) throw new Error("Unexpected response from the server.");
-
-      setDocuments(list as LibraryDocument[]);
-      setCheckedAt(Date.now());
-      setError("");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load documents.");
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load, refreshKey]);
-
-  // Poll only while something is still processing; stop once all are settled.
-  const processing = documents?.some((doc) => doc.status === "processing") ?? false;
-  useEffect(() => {
-    if (!processing) return;
-    const timer = window.setTimeout(() => void load(), POLL_MS);
-    return () => window.clearTimeout(timer);
-  }, [documents, processing, load]);
-
+export default function DocumentLibrary({ documents, error, checkedAt, onRetry }: Props) {
   return (
     <section className="library" aria-label="Your documents">
-      <div className="library-header">
-        <h2>Documents</h2>
-        {documents && <span className="library-count">{documents.length}</span>}
+      <div className="section-label">
+        Documents
+        {documents && <span className="count">{documents.length}</span>}
       </div>
 
       {error && (
-        <p className="library-error" role="alert">
+        <p className="library-note error" role="alert">
           {error}{" "}
-          <button className="link-button" type="button" onClick={() => void load()}>
+          <button className="link-button" type="button" onClick={onRetry}>
             Retry
           </button>
         </p>
@@ -115,8 +61,8 @@ export default function DocumentLibrary({ refreshKey }: Props) {
       )}
 
       {documents?.length === 0 && (
-        <p className="library-empty">
-          No documents yet. Upload a PDF and it will appear here while it's processed.
+        <p className="library-note">
+          No documents yet. Attach a PDF in the chat box to get started.
         </p>
       )}
 
@@ -129,14 +75,16 @@ export default function DocumentLibrary({ refreshKey }: Props) {
             return (
               <li key={doc.document_id} className={`library-item ${doc.status}`}>
                 <div className="library-file" title={doc.filename}>
-                  <span className="file-icon" aria-hidden="true">PDF</span>
+                  <span className="file-icon" aria-hidden="true">
+                    PDF
+                  </span>
                   <span className="file-name">{doc.filename}</span>
                 </div>
                 <div className="library-meta">
-                  <span className={`scope-badge ${doc.scope}`}>
+                  <span className={`pill scope ${doc.scope}`}>
                     {doc.scope === "company" ? "Company" : "Private"}
                   </span>
-                  <StatusPill doc={doc} />
+                  <StatusPill status={doc.status} />
                   <span className="library-sub">
                     {formatSize(doc.size_bytes)} · {formatAge(doc.uploaded_at, checkedAt)}
                   </span>

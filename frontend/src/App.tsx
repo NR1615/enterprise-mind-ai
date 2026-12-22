@@ -5,6 +5,7 @@ import Chatbot from "./Chatbot";
 import DocumentLibrary from "./DocumentLibrary";
 import DocumentUpload from "./DocumentUpload";
 import { API_URL, getAccessToken } from "./api";
+import { useDocuments } from "./useDocuments";
 import {
   getCurrentUser,
   signInWithRedirect,
@@ -30,7 +31,6 @@ export default function App() {
   // Changing the key makes React mount a fresh Chatbot, which clears the conversation.
   const [chatKey, setChatKey] = useState(0);
   // Bumped after an upload so the document library reloads straight away.
-  const [libraryKey, setLibraryKey] = useState(0);
 
   async function loadProfile() {
     try {
@@ -129,6 +129,8 @@ export default function App() {
     }
   }
 
+  const library = useDocuments(Boolean(profile?.tenant_id));
+
   const isAdmin =
     profile?.groups.some(
       (group) => group.toLowerCase() === "admins"
@@ -148,7 +150,14 @@ export default function App() {
             </div>
           </div>
 
-          {profile?.tenant_id && <DocumentLibrary refreshKey={libraryKey} />}
+          {profile?.tenant_id && (
+            <DocumentLibrary
+              documents={library.documents}
+              error={library.error}
+              checkedAt={library.checkedAt}
+              onRetry={() => void library.reload()}
+            />
+          )}
         </aside>
 
         <section className="chat-panel">
@@ -205,7 +214,7 @@ export default function App() {
                   isAdmin={isAdmin}
                   onUploaded={() => {
                     setUploadOpen(false);
-                    setLibraryKey((key) => key + 1);
+                    void library.reload();
                   }}
                 />
               </div>
