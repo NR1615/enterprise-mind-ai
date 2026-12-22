@@ -48,6 +48,9 @@ export default function Chatbot() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  // Set by the server on the first answer; sent with every follow-up so the
+  // server can load this conversation's earlier turns.
+  const [conversationId, setConversationId] = useState<string | null>(null);
 
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -75,6 +78,7 @@ export default function Chatbot() {
         },
         body: JSON.stringify({
           message: text,
+          conversation_id: conversationId,
         }),
       });
 
@@ -90,6 +94,8 @@ export default function Chatbot() {
 
       const data: unknown = await response.json();
       const result = parseAnswer(data);
+      const id = (data as { conversation_id?: unknown }).conversation_id;
+      if (typeof id === "string") setConversationId(id);
 
       setMessages((previous) => [
         ...previous,

@@ -36,3 +36,9 @@ def s3():
 @lru_cache
 def sqs():
     return get_session().client("sqs")
+
+
+@lru_cache
+def dynamodb():
+    # The resource API converts Python values to DynamoDB types and back.
+    return get_session().resource("dynamodb")

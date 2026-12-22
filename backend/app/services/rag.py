@@ -5,7 +5,7 @@ from collections.abc import Iterator
 
 from app.services import vector_store
 from app.services.embeddings import embed_text
-from app.services.llm import generate_stream
+from app.services.llm import generate, generate_stream
 from app.services.vector_store import RetrievedChunk
 
 logger = logging.getLogger(__name__)
@@ -103,9 +103,74 @@ def recent_history(history: list[dict]) -> list[dict]:
 
 
 def retrieval_query(question: str, history: list[dict]) -> str:
-    """Search with the previous question too, so "what about its limits?" finds the right paper."""
+    """Search with the previous question too, so "what about its limits?" finds the right paper.
+
+    The fallback when rewrite_question can't reach the model.
+    """
     previous = [turn["content"] for turn in history if turn["role"] == "user"]
     return f"{previous[-1]}\n{question}" if previous else question
+
+
+REWRITE_PROMPT = """
+Rewrite the user's latest question as one standalone search query, using the
+conversation to replace words like "it", "they" or "that paper" with what
+they refer to. Keep the user's meaning; do not answer the question.
+Reply with the query only, on one line.
+"""
+MAX_QUERY_CHARS = 500
+
+
+def rewrite_question(question: str, history: list[dict]) -> str:
+    """Turn a follow-up like "why 8 of them?" into "why does multi-head attention use 8 heads?".
+
+    Searching with the raw follow-up would find nothing useful: the words that
+    matter are in earlier turns. One small, fast model call fixes that. If the
+    call fails, fall back to searching with the previous question as well.
+    """
+    if not history:
+        return question
+    transcript = "\n".join(
+        f"{turn['role'].title()}: {turn['content'][:1000]}" for turn in history[-4:]
+    )
+    try:
+        rewritten = generate(
+            f"Conversation:\n{transcript}\n\nLatest question: {question}",
+            system_prompt=REWRITE_PROMPT,
+            max_tokens=120,
+            temperature=0.0,
+        )
+    except Exception:
+        logger.warning("Query rewriting failed; searching with the previous question too")
+        return retrieval_query(question, history)
+    rewritten = " ".join(rewritten.split())[:MAX_QUERY_CHARS]
+    return rewritten or retrieval_query(question, history)
+
+
+TITLE_PROMPT = """
+Write a short title, at most 6 words, for a conversation that starts with the
+question below. No quotes, no ending punctuation. Reply with the title only.
+"""
+FALLBACK_TITLE_CHARS = 60
+
+
+def fallback_title(question: str) -> str:
+    """The question itself, cut at a word: shown until (or instead of) a generated title."""
+    text = " ".join(question.split())
+    if len(text) <= FALLBACK_TITLE_CHARS:
+        return text
+    return text[:FALLBACK_TITLE_CHARS].rsplit(" ", 1)[0] + "…"
+
+
+def make_title(question: str) -> str:
+    try:
+        title = generate(
+            question[:1000], system_prompt=TITLE_PROMPT, max_tokens=20, temperature=0.2
+        )
+    except Exception:
+        logger.warning("Title generation failed; using the question")
+        return fallback_title(question)
+    title = " ".join(title.split()).strip("\"'`*#").rstrip(".!?:;").strip()
+    return title[:80] or fallback_title(question)
 
 
 def prepare(question: str, tenant_id: str, user_id: str, history: list[dict], top_k: int = 3):
@@ -116,7 +181,7 @@ def prepare(question: str, tenant_id: str, user_id: str, history: list[dict], to
     """
     turns = recent_history(history)
     chunks = vector_store.search(
-        embed_text(retrieval_query(question, turns)),
+        embed_text(rewrite_question(question, turns)),
         tenant_id=tenant_id,
         user_id=user_id,
         top_k=top_k,

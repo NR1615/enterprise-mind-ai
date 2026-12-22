@@ -102,6 +102,7 @@ def test_prepare_sends_earlier_turns_before_the_new_question(monkeypatch):
     searched = {}
     monkeypatch.setattr(rag, "embed_text", lambda text: searched.setdefault("q", text) and [0.0])
     monkeypatch.setattr(rag.vector_store, "search", lambda *args, **kwargs: CHUNKS)
+    monkeypatch.setattr(rag, "rewrite_question", rag.retrieval_query)  # no model call
     history = [
         {"role": "user", "content": "What is the remote policy?"},
         {"role": "assistant", "content": "Three days [1]."},
@@ -122,3 +123,68 @@ def test_excerpts_are_short_and_end_on_a_word():
 
     assert len(short) <= rag.EXCERPT_CHARS + 1
     assert short.endswith("word…")
+
+
+# --- query rewriting and titles ----------------------------------------------------------
+
+HISTORY = [
+    {"role": "user", "content": "What is multi-head attention?"},
+    {"role": "assistant", "content": "It runs several attention heads in parallel [1]."},
+]
+
+
+def test_a_first_question_is_searched_as_is_without_a_model_call(monkeypatch):
+    def no_call(*args, **kwargs):
+        raise AssertionError("no rewrite needed")
+
+    monkeypatch.setattr(rag, "generate", no_call)
+
+    assert rag.rewrite_question("What is attention?", []) == "What is attention?"
+
+
+def test_a_follow_up_is_rewritten_with_the_conversation(monkeypatch):
+    sent = {}
+
+    def fake_generate(user_message, **kwargs):
+        sent["prompt"] = user_message
+        return "  Why does multi-head attention\n use 8 heads?  "
+
+    monkeypatch.setattr(rag, "generate", fake_generate)
+
+    assert rag.rewrite_question("Why 8 of them?", HISTORY) == (
+        "Why does multi-head attention use 8 heads?"
+    )
+    assert "What is multi-head attention?" in sent["prompt"]
+    assert "Why 8 of them?" in sent["prompt"]
+
+
+def test_if_rewriting_fails_the_previous_question_is_searched_too(monkeypatch):
+    def down(*args, **kwargs):
+        raise RuntimeError("Bedrock throttled")
+
+    monkeypatch.setattr(rag, "generate", down)
+
+    assert rag.rewrite_question("Why 8 of them?", HISTORY) == (
+        "What is multi-head attention?\nWhy 8 of them?"
+    )
+
+
+def test_generated_titles_are_cleaned(monkeypatch):
+    monkeypatch.setattr(
+        rag, "generate", lambda *args, **kwargs: '"Multi-Head Attention Explained."'
+    )
+
+    assert rag.make_title("What is multi-head attention?") == "Multi-Head Attention Explained"
+
+
+def test_without_a_model_the_title_is_the_question_cut_at_a_word(monkeypatch):
+    def down(*args, **kwargs):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(rag, "generate", down)
+    question = "How does the transformer architecture handle very long input sequences in practice?"
+
+    title = rag.make_title(question)
+
+    assert title.endswith("…") and len(title) <= rag.FALLBACK_TITLE_CHARS + 1
+    assert question.startswith(title[:-1])

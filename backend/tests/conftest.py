@@ -39,3 +39,43 @@ def as_user():
     user = {"user_id": "user-123", "username": "alice", "groups": [], "tenant_id": "acme"}
     app.dependency_overrides[get_current_user] = lambda: user
     return user
+
+
+@pytest.fixture
+def conversation_table(monkeypatch):
+    """An in-memory DynamoDB table (moto) with the real table's key schema."""
+    import boto3
+    from moto import mock_aws
+
+    from app.services import conversations
+
+    monkeypatch.delenv("AWS_PROFILE", raising=False)  # boto3 would look for a profile named ""
+    with mock_aws():
+        table = boto3.resource(
+            "dynamodb",
+            region_name="us-east-2",
+            aws_access_key_id="testing",
+            aws_secret_access_key="testing",
+        ).create_table(
+            TableName="conversations-test",
+            KeySchema=[
+                {"AttributeName": "pk", "KeyType": "HASH"},
+                {"AttributeName": "sk", "KeyType": "RANGE"},
+            ],
+            AttributeDefinitions=[
+                {"AttributeName": "pk", "AttributeType": "S"},
+                {"AttributeName": "sk", "AttributeType": "S"},
+            ],
+            BillingMode="PAY_PER_REQUEST",
+        )
+        monkeypatch.setattr(conversations, "_table", lambda: table)
+        yield table
+
+
+@pytest.fixture
+def chat_store(conversation_table, monkeypatch):
+    """Saved conversations in memory, and titles without a model call."""
+    from app.services import rag
+
+    monkeypatch.setattr(rag, "make_title", lambda question: "Generated title")
+    return conversation_table

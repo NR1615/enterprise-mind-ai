@@ -62,7 +62,7 @@ class ObjectLocation:
     document_id: str
 
 
-_USER_ID_PATTERN = re.compile(r"[A-Za-z0-9-]{1,128}")
+USER_ID_PATTERN = re.compile(r"[A-Za-z0-9-]{1,128}")
 
 
 def parse_object_key(key: str) -> ObjectLocation:
@@ -77,7 +77,7 @@ def parse_object_key(key: str) -> ObjectLocation:
 
     if not TENANT_ID_PATTERN.fullmatch(tenant_id):
         raise ValueError("Invalid tenant in object path")
-    if owner_id is not None and not _USER_ID_PATTERN.fullmatch(owner_id):
+    if owner_id is not None and not USER_ID_PATTERN.fullmatch(owner_id):
         raise ValueError("Invalid owner in object path")
 
     document_id = filename.removesuffix(".pdf")
@@ -148,7 +148,7 @@ def document_prefixes(tenant_id: str, user_id: str) -> list[str]:
     """
     if not TENANT_ID_PATTERN.fullmatch(tenant_id or ""):
         raise ValueError("A valid tenant ID is required")
-    if not _USER_ID_PATTERN.fullmatch(user_id or ""):
+    if not USER_ID_PATTERN.fullmatch(user_id or ""):
         raise ValueError("A valid user ID is required")
     return [f"company/{tenant_id}/", f"private/{tenant_id}/{user_id}/"]
 

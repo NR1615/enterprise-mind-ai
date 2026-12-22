@@ -18,7 +18,7 @@ def test_rag_chat_rejects_an_empty_message(client, as_user):
     assert response.status_code == 422
 
 
-def test_rag_chat_returns_answer_and_sources(client, as_user, monkeypatch):
+def test_rag_chat_returns_answer_and_sources(client, as_user, chat_store, monkeypatch):
     monkeypatch.setattr(
         rag,
         "answer_question",
@@ -43,7 +43,7 @@ def test_rag_chat_returns_answer_and_sources(client, as_user, monkeypatch):
     assert response.json()["sources"][0]["source"] == "policy.pdf"
 
 
-def test_rag_chat_hides_internal_errors(client, as_user, monkeypatch):
+def test_rag_chat_hides_internal_errors(client, as_user, chat_store, monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("secret internal detail")
 
@@ -134,7 +134,9 @@ def test_unauthenticated_chat_endpoint_is_gone(client):
     assert client.post("/chat", json={"message": "hi"}).status_code == 404
 
 
-def test_rag_chat_uses_the_token_tenant_and_ignores_one_in_the_body(client, as_user, monkeypatch):
+def test_rag_chat_uses_the_token_tenant_and_ignores_one_in_the_body(
+    client, as_user, chat_store, monkeypatch
+):
     seen = {}
 
     def fake_answer(question, tenant_id, user_id, history):

@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     opensearch_endpoint: str
     opensearch_index: str = "documents-v1"
 
+    # Saved conversations
+    conversations_table: str = "enterprise-mind-conversations-dev"
+
     # Models
     bedrock_model_id: str = "us.amazon.nova-micro-v1:0"
     embedding_model_id: str = "amazon.titan-embed-text-v2:0"
