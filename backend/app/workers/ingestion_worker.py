@@ -22,6 +22,7 @@ from app.services.storage import (
     ObjectLocation,
     decode_filename,
     parse_object_key,
+    set_ingestion_status,
 )
 
 logger = logging.getLogger(__name__)
@@ -104,13 +105,38 @@ def process_message(message: dict, expected_bucket: str) -> dict:
     return ingest_document(location, filename, uploaded_by)
 
 
+def event_key(message: dict, expected_bucket: str) -> str | None:
+    """The object key a message is about, or None if the message isn't a valid event."""
+    try:
+        return validate_s3_event(message["Body"], expected_bucket)[1]
+    except (ValueError, KeyError):
+        return None
+
+
+def record_status(key: str | None, status: str, detail: str) -> None:
+    """Tag the object with the outcome, so the user can see it. Best effort only."""
+    if key is None:
+        return
+    try:
+        parse_object_key(key)
+    except ValueError:
+        return  # not one of our documents: nothing to show a user
+    try:
+        set_ingestion_status(key, status, detail)
+    except Exception:
+        # The document itself is fine; only its status badge will lag behind.
+        logger.warning("Could not record ingestion status for %s", key, exc_info=True)
+
+
 def handle_message(message: dict, queue_url: str, expected_bucket: str) -> str:
     """Process a message and decide its fate: "indexed", "dropped" or "retry"."""
+    key = event_key(message, expected_bucket)
     try:
         result = process_message(message, expected_bucket)
     except PermanentIngestionError as exc:
         # A retry would fail the same way, five times, then sit in the DLQ.
         logger.warning("Dropping message that can never succeed: %s", exc)
+        record_status(key, "failed", str(exc))
         outcome = "dropped"
     except Exception:
         # Temporary (throttling, network, OpenSearch). Leave the message: it
@@ -120,6 +146,7 @@ def handle_message(message: dict, queue_url: str, expected_bucket: str) -> str:
         return "retry"
     else:
         logger.info("Ingestion result: %s", result)
+        record_status(key, "ready", f"{result['chunks_indexed']} chunks")
         outcome = "indexed"
 
     # Delete only after success or a permanent failure. If the worker crashes

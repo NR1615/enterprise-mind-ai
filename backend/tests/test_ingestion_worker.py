@@ -177,7 +177,9 @@ class FakeSqs:
 @pytest.fixture
 def fake_sqs(monkeypatch):
     fake = FakeSqs()
+    fake.statuses = []  # (key, status, detail) the worker tagged
     monkeypatch.setattr(worker, "sqs", lambda: fake)
+    monkeypatch.setattr(worker, "set_ingestion_status", lambda *args: fake.statuses.append(args))
     return fake
 
 
@@ -241,6 +243,69 @@ def test_a_deleted_object_is_permanent_but_an_s3_outage_is_not(monkeypatch):
     monkeypatch.setattr(worker, "s3", lambda: FakeS3("SlowDown"))
     with pytest.raises(ClientError):
         worker.inspect_document(BUCKET, COMPANY_KEY)
+
+
+# --- the status the user sees -------------------------------------------------
+
+
+def good_metadata(monkeypatch):
+    monkeypatch.setattr(
+        worker,
+        "inspect_document",
+        lambda b, k: {"original-filename": "a.pdf", "uploaded-by": "carol"},
+    )
+
+
+def test_an_indexed_document_is_tagged_ready(monkeypatch, fake_sqs):
+    good_metadata(monkeypatch)
+    monkeypatch.setattr(worker, "ingest_document", lambda loc, f, u: {"chunks_indexed": 3})
+
+    worker.handle_message(message(COMPANY_KEY), "q", BUCKET)
+
+    assert fake_sqs.statuses == [(COMPANY_KEY, "ready", "3 chunks")]
+
+
+def test_a_permanent_failure_is_tagged_with_the_reason(monkeypatch, fake_sqs):
+    def not_a_pdf(bucket, key):
+        raise ValueError("File is not a valid PDF candidate")
+
+    monkeypatch.setattr(worker, "inspect_document", not_a_pdf)
+
+    assert worker.handle_message(message(PRIVATE_KEY), "q", BUCKET) == "dropped"
+    assert fake_sqs.statuses == [(PRIVATE_KEY, "failed", "File is not a valid PDF candidate")]
+
+
+def test_keys_that_are_not_our_documents_get_no_status(fake_sqs):
+    worker.handle_message(message(f"company/{DOC_ID}.pdf"), "q", BUCKET)  # old layout
+    worker.handle_message({"Body": "not json", "ReceiptHandle": "rh-2"}, "q", BUCKET)
+
+    assert fake_sqs.statuses == []
+
+
+def test_a_retry_leaves_the_status_at_processing(monkeypatch, fake_sqs):
+    good_metadata(monkeypatch)
+
+    def throttled(*args):
+        raise RuntimeError("ThrottlingException")
+
+    monkeypatch.setattr(worker, "ingest_document", throttled)
+
+    worker.handle_message(message(COMPANY_KEY), "q", BUCKET)
+
+    assert fake_sqs.statuses == []
+
+
+def test_a_tagging_failure_does_not_block_the_message(monkeypatch, fake_sqs):
+    good_metadata(monkeypatch)
+    monkeypatch.setattr(worker, "ingest_document", lambda loc, f, u: {"chunks_indexed": 3})
+
+    def tagging_down(*args):
+        raise RuntimeError("S3 tagging unavailable")
+
+    monkeypatch.setattr(worker, "set_ingestion_status", tagging_down)
+
+    assert worker.handle_message(message(COMPANY_KEY), "q", BUCKET) == "indexed"
+    assert fake_sqs.deleted == ["rh-1"]
 
 
 def test_object_location_is_immutable():

@@ -12,9 +12,11 @@ type UploadResponse = {
 
 type Props = {
   isAdmin: boolean;
+  // Called once the file is in S3; the library then shows it as Processing.
+  onUploaded?: () => void;
 };
 
-export default function DocumentUpload({ isAdmin }: Props) {
+export default function DocumentUpload({ isAdmin, onUploaded }: Props) {
   const [file, setFile] = useState<File | null>(null);
   const [scope, setScope] = useState<UploadScope>("private");
   const [loading, setLoading] = useState(false);
@@ -95,10 +97,9 @@ export default function DocumentUpload({ isAdmin }: Props) {
         throw new Error(`S3 upload failed: ${s3Response.status}`);
       }
 
-      setMessage(
-        `PDF uploaded to S3 successfully! Document ID: ${upload.document_id}`
-      );
+      setMessage("Uploaded. It will be searchable once processing finishes.");
       setFile(null);
+      onUploaded?.();
     } catch (error) {
       setMessage(
         error instanceof Error
@@ -117,25 +118,27 @@ export default function DocumentUpload({ isAdmin }: Props) {
       <p>
         {scope === "company"
           ? "Upload a document to company knowledge."
-          : "Upload a document to your private workspace."}
+          : "Upload a document to your private workspace. Only you can search it."}
       </p>
 
-      <label htmlFor="document-scope">Document visibility</label>
+      {isAdmin && (
+        <>
+          <label htmlFor="document-scope">Document visibility</label>
 
-      <select
-        id="document-scope"
-        value={scope}
-        onChange={(event) => {
-          setScope(event.target.value as UploadScope);
-          setMessage("");
-        }}
-        disabled={loading}
-      >
-        <option value="private">My private documents</option>
-        {isAdmin && (
-          <option value="company">Company knowledge (Admin)</option>
-        )}
-      </select>
+          <select
+            id="document-scope"
+            value={scope}
+            onChange={(event) => {
+              setScope(event.target.value as UploadScope);
+              setMessage("");
+            }}
+            disabled={loading}
+          >
+            <option value="private">My private documents</option>
+            <option value="company">Company knowledge (everyone in your company)</option>
+          </select>
+        </>
+      )}
 
       <input
         type="file"
@@ -152,7 +155,7 @@ export default function DocumentUpload({ isAdmin }: Props) {
         onClick={handleUpload}
         disabled={loading || !file}
       >
-        {loading ? "Uploading..." : "Upload to Amazon S3"}
+        {loading ? "Uploading..." : "Upload"}
       </button>
 
       {message && <p className="status" role="status">{message}</p>}

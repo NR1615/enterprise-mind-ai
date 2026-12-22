@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import "./App.css";
 import Chatbot from "./Chatbot";
+import DocumentLibrary from "./DocumentLibrary";
 import DocumentUpload from "./DocumentUpload";
 import { API_URL, getAccessToken } from "./api";
 import {
@@ -28,6 +29,8 @@ export default function App() {
   const [uploadOpen, setUploadOpen] = useState(false);
   // Changing the key makes React mount a fresh Chatbot, which clears the conversation.
   const [chatKey, setChatKey] = useState(0);
+  // Bumped after an upload so the document library reloads straight away.
+  const [libraryKey, setLibraryKey] = useState(0);
 
   async function loadProfile() {
     try {
@@ -137,7 +140,15 @@ export default function App() {
         <aside className="sidebar" aria-label="Application sidebar">
           <div className="brand-row">
             <div className="brand-mark">E</div>
+            <div className="brand-text">
+              <span className="brand-name">EnterpriseMind</span>
+              {profile?.tenant_id && (
+                <span className="brand-workspace">Workspace: {profile.tenant_id}</span>
+              )}
+            </div>
           </div>
+
+          {profile?.tenant_id && <DocumentLibrary refreshKey={libraryKey} />}
         </aside>
 
         <section className="chat-panel">
@@ -148,7 +159,7 @@ export default function App() {
 
             {profile && (
               <div className="topbar-actions">
-                {isAdmin && (
+                {profile.tenant_id && (
                   <button
                     className="secondary"
                     type="button"
@@ -171,7 +182,7 @@ export default function App() {
             )}
           </header>
 
-          {uploadOpen && isAdmin && (
+          {uploadOpen && profile?.tenant_id && (
             <div
               className="upload-modal-backdrop"
               onClick={() => setUploadOpen(false)}
@@ -190,7 +201,13 @@ export default function App() {
                     Close
                   </button>
                 </div>
-                <DocumentUpload isAdmin={isAdmin} />
+                <DocumentUpload
+                  isAdmin={isAdmin}
+                  onUploaded={() => {
+                    setUploadOpen(false);
+                    setLibraryKey((key) => key + 1);
+                  }}
+                />
               </div>
             </div>
           )}

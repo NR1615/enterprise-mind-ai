@@ -1,5 +1,6 @@
 """Request and response models for the HTTP API."""
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -46,3 +47,17 @@ class UploadResponse(BaseModel):
     upload_url: str
     fields: dict[str, str]
     expires_in: int
+
+
+class DocumentSummary(BaseModel):
+    document_id: str
+    filename: str
+    scope: Literal["private", "company"]
+    size_bytes: int
+    uploaded_at: datetime
+    status: Literal["processing", "ready", "failed"]
+    detail: str | None
+
+
+class DocumentList(BaseModel):
+    documents: list[DocumentSummary]

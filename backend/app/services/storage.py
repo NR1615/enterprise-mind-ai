@@ -8,13 +8,21 @@ The presigned POST signs the exact key and metadata, so an uploader can't
 choose another tenant's prefix or change who the file is attributed to.
 That is what lets the ingestion worker trust the tenant and owner it reads
 from the key.
+
+Ingestion status lives on the object itself, as S3 object tags the worker
+sets when it finishes: no tag yet means "processing". Tagging an object sends
+an "Object Tags Added" event, not "Object Created", so it never re-triggers
+ingestion.
 """
 
 import re
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, unquote
+
+from botocore.exceptions import ClientError
 
 from app.core.aws import s3
 from app.core.config import get_settings
@@ -29,6 +37,12 @@ UPLOAD_URL_TTL_SECONDS = 300
 # S3 user metadata travels as x-amz-meta-* headers and must be ASCII.
 FILENAME_METADATA = "x-amz-meta-original-filename"
 UPLOADER_METADATA = "x-amz-meta-uploaded-by"
+
+STATUS_TAG = "ingestion-status"  # "ready" or "failed"; absent while processing
+DETAIL_TAG = "ingestion-detail"  # e.g. "39 chunks", or why it failed
+# S3 tag values allow letters, digits, spaces and _ . : / = + - @, up to 256 characters.
+_TAG_UNSAFE = re.compile(r"[^\w .:/=+\-@]")
+MAX_LISTED_DOCUMENTS = 200
 
 
 def build_object_key(scope: str, tenant_id: str, owner_id: str, document_id: str) -> str:
@@ -113,3 +127,77 @@ def create_presigned_upload(object_key: str, filename: str, uploaded_by: str) ->
         ],
         ExpiresIn=UPLOAD_URL_TTL_SECONDS,
     )
+
+
+def set_ingestion_status(object_key: str, status: str, detail: str) -> None:
+    """Record the worker's outcome on the object. Replaces any earlier status."""
+    tags = [
+        {"Key": STATUS_TAG, "Value": status},
+        {"Key": DETAIL_TAG, "Value": _TAG_UNSAFE.sub("", detail)[:256]},
+    ]
+    s3().put_object_tagging(
+        Bucket=get_settings().s3_bucket, Key=object_key, Tagging={"TagSet": tags}
+    )
+
+
+def document_prefixes(tenant_id: str, user_id: str) -> list[str]:
+    """The only two folders a user may list: their company's and their own private one.
+
+    The IDs come from the signed token, but they become S3 prefixes, so they are
+    checked again: an empty or odd value must never widen the listing.
+    """
+    if not TENANT_ID_PATTERN.fullmatch(tenant_id or ""):
+        raise ValueError("A valid tenant ID is required")
+    if not _USER_ID_PATTERN.fullmatch(user_id or ""):
+        raise ValueError("A valid user ID is required")
+    return [f"company/{tenant_id}/", f"private/{tenant_id}/{user_id}/"]
+
+
+def _describe(obj: dict) -> dict | None:
+    """Combine an object's key, metadata and tags into one document summary."""
+    try:
+        location = parse_object_key(obj["Key"])
+    except ValueError:
+        return None  # not a document this app wrote
+
+    bucket = get_settings().s3_bucket
+    try:
+        head = s3().head_object(Bucket=bucket, Key=obj["Key"])
+        tag_set = s3().get_object_tagging(Bucket=bucket, Key=obj["Key"])["TagSet"]
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") in {"404", "NoSuchKey", "NotFound"}:
+            return None  # deleted between listing and reading it
+        raise
+
+    tags = {tag["Key"]: tag["Value"] for tag in tag_set}
+    status = tags.get(STATUS_TAG)
+    filename = head.get("Metadata", {}).get("original-filename")
+    return {
+        "document_id": location.document_id,
+        "filename": decode_filename(filename) if filename else f"{location.document_id}.pdf",
+        "scope": location.scope,
+        "size_bytes": obj["Size"],
+        "uploaded_at": obj["LastModified"],
+        "status": status if status in {"ready", "failed"} else "processing",
+        "detail": tags.get(DETAIL_TAG),
+    }
+
+
+def list_documents(tenant_id: str, user_id: str) -> list[dict]:
+    """The user's company documents and their own private ones, newest first."""
+    client = s3()  # create the shared client once, before the threads use it
+    objects: list[dict] = []
+    for prefix in document_prefixes(tenant_id, user_id):
+        pages = client.get_paginator("list_objects_v2").paginate(
+            Bucket=get_settings().s3_bucket, Prefix=prefix
+        )
+        for page in pages:
+            objects.extend(page.get("Contents", []))
+
+    objects.sort(key=lambda obj: obj["LastModified"], reverse=True)
+    objects = objects[:MAX_LISTED_DOCUMENTS]
+
+    # Two small S3 calls per document (metadata and tags), run side by side.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        documents = list(pool.map(_describe, objects))
+    return [doc for doc in documents if doc is not None]

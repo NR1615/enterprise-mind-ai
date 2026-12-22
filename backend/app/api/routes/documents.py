@@ -5,17 +5,29 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.core.security import get_tenant_user, is_admin
-from app.schemas import UploadRequest, UploadResponse
+from app.schemas import DocumentList, UploadRequest, UploadResponse
 from app.services.storage import (
     PDF_CONTENT_TYPE,
     UPLOAD_URL_TTL_SECONDS,
     build_object_key,
     create_presigned_upload,
+    list_documents,
 )
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/documents", tags=["Documents"])
+
+
+@router.get("", response_model=DocumentList)
+def get_documents(user: dict = Depends(get_tenant_user)) -> dict:
+    """The caller's company documents plus their own private ones, with ingestion status."""
+    try:
+        documents = list_documents(user["tenant_id"], user["user_id"])
+    except Exception as exc:
+        logger.exception("Failed to list documents")
+        raise HTTPException(status_code=502, detail="Unable to list documents") from exc
+    return {"documents": documents}
 
 
 @router.post("/upload-url", response_model=UploadResponse)
