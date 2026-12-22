@@ -20,6 +20,7 @@ def test_build_prompt_numbers_each_chunk_as_a_citation():
         "source": "policy.pdf",
         "page": 2,
         "score": 0.91,
+        "excerpt": "Remote work is allowed three days a week.",
     }
 
 
@@ -30,7 +31,7 @@ def test_answer_question_skips_the_llm_when_nothing_is_retrieved(monkeypatch):
     def fail_if_called(*args, **kwargs):
         raise AssertionError("the LLM must not be called without context")
 
-    monkeypatch.setattr(rag, "generate", fail_if_called)
+    monkeypatch.setattr(rag, "generate_stream", fail_if_called)
 
     result = rag.answer_question("anything", tenant_id="demo", user_id="u1")
 
@@ -42,12 +43,12 @@ def test_answer_question_sends_retrieved_context_to_the_llm(monkeypatch):
     monkeypatch.setattr(rag, "embed_text", lambda text: [0.0] * 512)
     monkeypatch.setattr(rag.vector_store, "search", lambda *args, **kwargs: CHUNKS)
 
-    def fake_generate(user_message, system_prompt, **kwargs):
-        seen["user_message"] = user_message
+    def fake_stream(messages, system_prompt, **kwargs):
+        seen["user_message"] = messages[-1]["content"][0]["text"]
         seen["system_prompt"] = system_prompt
-        return "Three days a week [1]."
+        yield from ["Three days ", "a week [1]."]
 
-    monkeypatch.setattr(rag, "generate", fake_generate)
+    monkeypatch.setattr(rag, "generate_stream", fake_stream)
 
     result = rag.answer_question("How often can I work remotely?", tenant_id="demo", user_id="u1")
 
@@ -55,3 +56,69 @@ def test_answer_question_sends_retrieved_context_to_the_llm(monkeypatch):
     assert len(result["sources"]) == 2
     assert "Remote work is allowed" in seen["user_message"]
     assert seen["system_prompt"] == rag.SYSTEM_PROMPT
+
+
+# --- follow-up questions ---------------------------------------------------------
+
+
+def test_history_is_trimmed_to_alternating_turns_that_start_with_the_user():
+    history = [
+        {"role": "assistant", "content": "Hello!"},  # can't start with the assistant
+        {"role": "user", "content": "What is DeepSeek-R1?"},
+        {"role": "user", "content": "What is GPT-3?"},  # two user turns: keep the later
+        {"role": "assistant", "content": "A language model [1]."},
+        {"role": "user", "content": "   "},  # empty
+    ]
+
+    assert rag.recent_history(history) == [
+        {"role": "user", "content": "What is GPT-3?"},
+        {"role": "assistant", "content": "A language model [1]."},
+    ]
+
+
+def test_history_ends_with_the_assistant_so_the_new_question_comes_next():
+    history = [
+        {"role": "user", "content": "a"},
+        {"role": "assistant", "content": "b"},
+        {"role": "user", "content": "c"},  # unanswered (stopped): dropped
+    ]
+
+    assert [t["content"] for t in rag.recent_history(history)] == ["a", "b"]
+
+
+def test_a_follow_up_is_searched_together_with_the_previous_question():
+    history = [
+        {"role": "user", "content": "What is DeepSeek-R1?"},
+        {"role": "assistant", "content": "A reasoning model."},
+    ]
+
+    assert rag.retrieval_query("What are its limitations?", history) == (
+        "What is DeepSeek-R1?\nWhat are its limitations?"
+    )
+    assert rag.retrieval_query("Hi", []) == "Hi"
+
+
+def test_prepare_sends_earlier_turns_before_the_new_question(monkeypatch):
+    searched = {}
+    monkeypatch.setattr(rag, "embed_text", lambda text: searched.setdefault("q", text) and [0.0])
+    monkeypatch.setattr(rag.vector_store, "search", lambda *args, **kwargs: CHUNKS)
+    history = [
+        {"role": "user", "content": "What is the remote policy?"},
+        {"role": "assistant", "content": "Three days [1]."},
+    ]
+
+    messages, sources = rag.prepare("And vacation?", "demo", "u1", history)
+
+    assert [m["role"] for m in messages] == ["user", "assistant", "user"]
+    assert messages[1]["content"][0]["text"] == "Three days [1]."
+    assert "And vacation?" in messages[2]["content"][0]["text"]
+    assert searched["q"] == "What is the remote policy?\nAnd vacation?"
+
+
+def test_excerpts_are_short_and_end_on_a_word():
+    text = "word " * 200
+
+    short = rag.excerpt(text)
+
+    assert len(short) <= rag.EXCERPT_CHARS + 1
+    assert short.endswith("word…")

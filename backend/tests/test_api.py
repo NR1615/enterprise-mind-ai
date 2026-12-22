@@ -22,7 +22,7 @@ def test_rag_chat_returns_answer_and_sources(client, as_user, monkeypatch):
     monkeypatch.setattr(
         rag,
         "answer_question",
-        lambda question, tenant_id, user_id: {
+        lambda question, tenant_id, user_id, history: {
             "answer": "Yes [1].",
             "sources": [
                 {
@@ -137,7 +137,7 @@ def test_unauthenticated_chat_endpoint_is_gone(client):
 def test_rag_chat_uses_the_token_tenant_and_ignores_one_in_the_body(client, as_user, monkeypatch):
     seen = {}
 
-    def fake_answer(question, tenant_id, user_id):
+    def fake_answer(question, tenant_id, user_id, history):
         seen.update(tenant_id=tenant_id, user_id=user_id)
         return {"answer": "ok", "sources": []}
 

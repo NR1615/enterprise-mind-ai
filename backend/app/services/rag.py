@@ -1,10 +1,11 @@
 """Retrieval-augmented generation: retrieve chunks, build a grounded prompt, generate."""
 
 import logging
+from collections.abc import Iterator
 
 from app.services import vector_store
 from app.services.embeddings import embed_text
-from app.services.llm import generate
+from app.services.llm import generate_stream
 from app.services.vector_store import RetrievedChunk
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,13 @@ Follow these rules:
 
 NO_MATCHES_ANSWER = "I couldn't find relevant information in the available documents."
 
+# Earlier turns sent with a follow-up question. Enough for "what about its
+# limitations?", small enough to keep the prompt (and the bill) short.
+MAX_HISTORY_MESSAGES = 6
+EXCERPT_CHARS = 280
+MAX_ANSWER_TOKENS = 700
+TEMPERATURE = 0.1
+
 
 def build_prompt(question: str, chunks: list[RetrievedChunk]) -> tuple[str, list[dict]]:
     """Number the chunks [1], [2]... and return the user message and citation sources.
@@ -49,6 +57,8 @@ def build_prompt(question: str, chunks: list[RetrievedChunk]) -> tuple[str, list
                 "source": chunk.source,
                 "page": chunk.page,
                 "score": chunk.score,
+                # Shown when the user opens a citation, so they can check the claim.
+                "excerpt": excerpt(chunk.text),
             }
         )
 
@@ -62,16 +72,80 @@ def build_prompt(question: str, chunks: list[RetrievedChunk]) -> tuple[str, list
     return user_message, sources
 
 
-def answer_question(question: str, tenant_id: str, user_id: str, top_k: int = 3) -> dict:
+def excerpt(text: str) -> str:
+    text = " ".join(text.split())
+    if len(text) <= EXCERPT_CHARS:
+        return text
+    return text[:EXCERPT_CHARS].rsplit(" ", 1)[0] + "…"
+
+
+def recent_history(history: list[dict]) -> list[dict]:
+    """The last few turns, cleaned up so Bedrock accepts them.
+
+    Converse needs turns that alternate and start with the user. The history
+    comes from the browser, so it is only used for wording, never for access:
+    what can be retrieved is still decided by the token.
+    """
+    turns: list[dict] = []
+    for turn in history[-MAX_HISTORY_MESSAGES:]:
+        text = turn.get("content", "").strip()
+        if not text or turn.get("role") not in {"user", "assistant"}:
+            continue
+        if turns and turns[-1]["role"] == turn["role"]:
+            turns[-1] = {"role": turn["role"], "content": text}  # keep the later one
+        else:
+            turns.append({"role": turn["role"], "content": text})
+    while turns and turns[0]["role"] != "user":
+        turns.pop(0)
+    if turns and turns[-1]["role"] != "assistant":
+        turns.pop()  # the new question is appended as the next user turn
+    return turns
+
+
+def retrieval_query(question: str, history: list[dict]) -> str:
+    """Search with the previous question too, so "what about its limits?" finds the right paper."""
+    previous = [turn["content"] for turn in history if turn["role"] == "user"]
+    return f"{previous[-1]}\n{question}" if previous else question
+
+
+def prepare(question: str, tenant_id: str, user_id: str, history: list[dict], top_k: int = 3):
+    """Retrieve and build the Converse messages. Returns (messages or None, sources).
+
+    Kept separate from generation so the API can fail with a normal error
+    status before it starts streaming.
+    """
+    turns = recent_history(history)
     chunks = vector_store.search(
-        embed_text(question), tenant_id=tenant_id, user_id=user_id, top_k=top_k
+        embed_text(retrieval_query(question, turns)),
+        tenant_id=tenant_id,
+        user_id=user_id,
+        top_k=top_k,
     )
     logger.info("Retrieved %d chunks", len(chunks))
-
     if not chunks:
-        return {"answer": NO_MATCHES_ANSWER, "sources": []}
+        return None, []
 
     user_message, sources = build_prompt(question, chunks)
-    answer = generate(user_message, system_prompt=SYSTEM_PROMPT, max_tokens=700, temperature=0.1)
+    messages = [{"role": t["role"], "content": [{"text": t["content"]}]} for t in turns]
+    messages.append({"role": "user", "content": [{"text": user_message}]})
+    return messages, sources
 
-    return {"answer": answer, "sources": sources}
+
+def stream_answer(messages: list[dict] | None) -> Iterator[str]:
+    if messages is None:
+        yield NO_MATCHES_ANSWER
+        return
+    yield from generate_stream(
+        messages,
+        system_prompt=SYSTEM_PROMPT,
+        max_tokens=MAX_ANSWER_TOKENS,
+        temperature=TEMPERATURE,
+    )
+
+
+def answer_question(
+    question: str, tenant_id: str, user_id: str, history: list[dict] | None = None
+) -> dict:
+    """The whole answer at once (the non-streaming endpoint)."""
+    messages, sources = prepare(question, tenant_id, user_id, history or [])
+    return {"answer": "".join(stream_answer(messages)), "sources": sources}

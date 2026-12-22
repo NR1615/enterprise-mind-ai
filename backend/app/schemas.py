@@ -8,8 +8,15 @@ from pydantic import BaseModel, Field
 MAX_UPLOAD_BYTES = 9 * 1024 * 1024
 
 
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=8000)
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
+    # Earlier turns, for follow-up questions. Only the last few are used.
+    history: list[ChatTurn] = Field(default_factory=list, max_length=20)
 
 
 class Source(BaseModel):
@@ -18,6 +25,7 @@ class Source(BaseModel):
     source: str
     page: int
     score: float
+    excerpt: str = ""
 
 
 class RagResponse(BaseModel):
