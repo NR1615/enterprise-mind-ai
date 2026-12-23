@@ -30,3 +30,6 @@ backend/documents/
 .vscode/*
 !.vscode/extensions.json
 *.log
+
+# --- Eval lab: downloaded documents and cached embeddings ---
+backend/evals/.cache/
